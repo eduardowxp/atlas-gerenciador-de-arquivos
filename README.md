@@ -57,3 +57,4 @@ A lixeira mostra ícones por tipo de arquivo. **Apagar seleção** exclui defini
 - Favoritos guardam caminhos em texto nas preferências locais do Atlas. Em Linux o Atlas tenta aplicar modo 0600 ao arquivo. As cores usam um resumo do caminho, que não é criptografia. A área de transferência do sistema pode manter os caminhos copiados.
 - Em Opções, desative Mostrar miniaturas para evitar gerar prévias. Limpar miniaturas da memória descarta o cache do Atlas e as prévias visíveis podem ser recriadas. Até 160 entradas são compartilhadas entre abas da janela. Esse limite não abrange a memória de decodificação, programas auxiliares ou o planejamento de árvores grandes para cópia.
 # atlas-gerenciador-de-arquivos
+# atlas-gerenciador-de-arquivos
