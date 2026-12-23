@@ -38,7 +38,9 @@ Divida a janela com F3. Arraste um item para o espaço livre do outro painel par
 
 ## Cópia segura
 
-O motor em `transfer.py` foi extraído do projeto local `copia-segura-main`. Arquivos regulares são copiados para temporários, sincronizados e relidos para conferir SHA-256 antes da publicação atômica. Um nome livre usa renameat2 com RENAME_NOREPLACE. Só uma decisão explícita de substituir permite trocar um arquivo existente após a verificação. O cancelamento mantém os itens concluídos. Uma queda de energia pode deixar arquivos .copia-segura- incompletos.
+O motor em `transfer.py` foi extraído do projeto local `copia-segura-main`. Arquivos regulares são copiados para temporários, sincronizados e relidos para conferir SHA-256 antes da publicação atômica. Um nome livre usa renameat2 com RENAME_NOREPLACE. Só uma decisão explícita de substituir permite trocar um arquivo existente após a verificação. O cancelamento mantém os itens concluídos. A substituição usa RENAME_EXCHANGE e conserva a versão anterior até sincronizar a pasta. Em caso de conflito ou falha de sincronização, o Atlas tenta desfazer a publicação sem descartar edições detectadas. Se a reversão falhar, confira os caminhos indicados antes de repetir. Sistemas sem suporte à troca atômica podem recusar a substituição.
+
+Cada cópia em andamento guarda um registro privado em `$XDG_STATE_HOME/atlas/transfers` (por padrão, `~/.local/state/atlas/transfers`). Ao repetir a cópia para o mesmo destino, o Atlas remove o temporário interrompido somente quando o registro está livre e a identidade confere. Se a interrupção ocorreu após a troca, a versão anterior pode permanecer em um arquivo oculto `.copia-segura-*`. Confira o conteúdo antes de removê-lo. Não há retomada parcial nem garantia de persistência em queda de energia.
 
 Não aceita links simbólicos ou arquivos especiais. Não preserva todas as permissões, ACLs ou outros metadados. Evite modificar as árvores em uso. Entre volumes, use cópia segura e confira o destino antes de descartar os originais.
 
