@@ -20,6 +20,10 @@ Abra pelo menu ou execute `~/.local/bin/atlas` com um caminho opcional.
 
 O menu de contexto permite escolher uma cor de pasta, copiar para outro painel ou mover dentro do mesmo sistema de arquivos. As cores são preferências locais por caminho. Miniaturas de PNG, JPEG, WebP, BMP, GIF, PDF e vídeos locais ficam na memória. Alguns formatos dependem dos plugins Qt instalados.
 
+## Diretórios grandes
+
+Ao abrir uma pasta com mais de 1.024 entradas, incluindo as ocultas, o Atlas lê e ordena os nomes em segundo plano. O rodapé indica o carregamento. Nessas pastas, a transição de entrada é dispensada. A troca de diretório cancela a leitura anterior. A lista acompanha inclusões e remoções, preservando a seleção por nome. Use F5 para solicitar uma nova leitura se o volume não notificar mudanças.
+
 ## Silica Preview
 
 Passe o cursor sobre um arquivo por 200 ms na grade ou lista (padrão). Com a prévia aberta, a troca leva 80 ms de espera após estabilizar o ponteiro. A entrada dura 80 ms. O Atlas reutiliza a miniatura disponível enquanto carrega a imagem maior em segundo plano. A janela aparece junto ao ponteiro, sem capturar o foco ou cliques. Espaço amplia a prévia visível ou mostra a seleção atual. Espaço ou Esc fecha. O tamanho máximo é 328 × 272 px ao passar o mouse e 720 × 540 px ao ampliar, limitado à área útil da tela.

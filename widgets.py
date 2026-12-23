@@ -123,7 +123,7 @@ class FileDrag:
         mime.setUrls([QUrl.fromLocalFile(str(path)) for path in paths])
         drag = QDrag(self)
         drag.setMimeData(mime)
-        icon = self.model().index(str(paths[0])).data(Qt.DecorationRole)
+        icon = self.model().by_path(str(paths[0])).data(Qt.DecorationRole)
         if icon and not icon.isNull():
             drag.setPixmap(drag_preview(icon))
             drag.setHotSpot(QPoint(8,8))

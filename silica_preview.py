@@ -390,7 +390,7 @@ class SilicaPreview(QObject):
                 if event.isAutoRepeat():
                     return True
                 if self.view is obj and self.path and self.popup.isVisible():
-                    self.request(obj,obj.model().index(self.path),True)
+                    self.request(obj,obj.model().by_path(self.path),True)
                     return True
                 idx = obj.currentIndex()
                 if idx.isValid() and obj.selectionModel().isSelected(idx):

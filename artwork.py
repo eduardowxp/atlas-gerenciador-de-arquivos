@@ -10,7 +10,7 @@ import threading
 from preview_data import read_preview
 
 from PySide6.QtCore import (Qt, QObject, Signal, QSize, QRunnable, QThreadPool)
-from PySide6.QtGui import (QColor, QIcon, QImage,
+from PySide6.QtGui import (QAbstractFileIconProvider, QColor, QIcon, QImage,
                            QPainter, QPixmap)
 from PySide6.QtWidgets import QFileSystemModel
 from PySide6.QtSvg import QSvgRenderer
@@ -231,6 +231,23 @@ class Preview(QRunnable):
             self.events.ready.emit(self.key, image, self.generation)
 
 
+class AtlasFileProvider(QAbstractFileIconProvider):
+    """O modelo precisa do tipo para ordenar, mas só a vista precisa dos ícones."""
+
+    _empty = QIcon()
+
+    def icon(self, info):
+        # Files.data fornece o ícone Silica sob demanda.
+        return self._empty
+
+    def type(self, info):
+        if info.isSymLink():
+            return "Atalho"
+        if info.isDir():
+            return "Pasta"
+        return info.suffix().upper() or "Arquivo"
+
+
 class Files(QFileSystemModel):
     def __init__(self, parent, settings):
         super().__init__(parent)
@@ -244,51 +261,54 @@ class Files(QFileSystemModel):
         self.deferred = False
         self.events.changed.connect(self.loaded)
         self.pool = self.events.pool
+        self.provider = AtlasFileProvider()
+        self.setIconProvider(self.provider)
         self.setOption(QFileSystemModel.DontUseCustomDirectoryIcons)
         self.setReadOnly(True)
 
     def loaded(self, path):
-        if Path(path).parent == self.pane.path:
+        if self.pane.model is self and Path(path).parent == self.pane.path:
             self.refresh_icon(path)
         if self.deferred and len(self.pending) < 24:
             self.deferred = False
             self.pane.stack.currentWidget().viewport().update()
 
+    def by_path(self, path):
+        return self.index(path)
+
     def refresh_icon(self, path):
+        if self.pane.model is not self:
+            self.pane.model.refresh_icon(path)
+            return
         idx = self.index(path)
         if idx.isValid():
             self.dataChanged.emit(idx, idx, [Qt.DecorationRole])
 
     def data(self, idx, role=Qt.DisplayRole):
-        if idx.isValid() and idx.column() == 2 and role == Qt.DisplayRole:
-            info = self.fileInfo(idx)
-            if info.isSymLink():
-                return "Atalho"
-            if info.isDir():
-                return "Pasta"
-            return info.suffix().upper() or "Arquivo"
         if idx.isValid() and idx.column() == 0 and role == Qt.DecorationRole:
-            info = self.fileInfo(idx)
-            path = info.absoluteFilePath()
-            if info.isDir() and not info.isSymLink():
-                color = self.settings.value(color_key(path))
-                if color not in self.colors:
-                    color = "#84a7bf"
-                return folder(color, self.places[path]) if path in self.places else folder(color)
-            if (self.events.enabled and not info.isSymLink() and info.isFile() and
-                    info.suffix().lower() in PREVIEWS):
-                key = (path, info.size(), info.lastModified().toMSecsSinceEpoch(), info.metadataChangeTime().toMSecsSinceEpoch())
-                if key in self.cache:
-                    self.cache.move_to_end(key)
-                    if self.cache[key]:
-                        return self.cache[key]
-                elif key not in self.pending and len(self.pending) < 32:
-                    self.pending.add(key)
-                    self.pool.start(Preview(key, self.events))
-                elif key not in self.pending:
-                    self.deferred = True
-            return named_icon(info.fileName(), "link" if info.isSymLink() else "", light=self.pane.owner.light)
+            return self.decoration(self.fileInfo(idx))
         return super().data(idx, role)
+
+    def decoration(self, info):
+        path = info.absoluteFilePath()
+        if info.isDir() and not info.isSymLink():
+            color = self.settings.value(color_key(path))
+            if color not in self.colors:
+                color = "#84a7bf"
+            return folder(color, self.places[path]) if path in self.places else folder(color)
+        if (self.events.enabled and not info.isSymLink() and info.isFile() and
+                info.suffix().lower() in PREVIEWS):
+            key = (path, info.size(), info.lastModified().toMSecsSinceEpoch(), info.metadataChangeTime().toMSecsSinceEpoch())
+            if key in self.cache:
+                self.cache.move_to_end(key)
+                if self.cache[key]:
+                    return self.cache[key]
+            elif key not in self.pending and len(self.pending) < 32:
+                self.pending.add(key)
+                self.pool.start(Preview(key, self.events))
+            elif key not in self.pending:
+                self.deferred = True
+        return named_icon(info.fileName(), "link" if info.isSymLink() else "", light=self.pane.owner.light)
 
     def headerData(self, section, orientation, role=Qt.DisplayRole):
         if role == Qt.DisplayRole and orientation == Qt.Horizontal and 0 <= section < 4:

@@ -42,6 +42,7 @@ class Tests(unittest.TestCase):
         start=time.monotonic()
         while time.monotonic()-start<5:
             QTest.qWait(30)
+            time.sleep(0.002)  # Libere o GIL para os leitores em segundo plano.
             if check():
                 return
         self.fail("Tempo limite excedido")
@@ -52,6 +53,89 @@ class Tests(unittest.TestCase):
         self.addCleanup(w.close)
         self.wait(lambda:w.pane().model.rowCount(w.pane().stack.currentWidget().rootIndex())==2)
         return w
+
+    def test_large_directory_navigation(self):
+        w = self.window()
+        pane = w.pane()
+        for n in range(1050):
+            (self.src/f"item-{n}.txt").touch()
+        (self.src/".oculto").touch()
+        child = self.src/"pasta"
+        child.mkdir()
+        pane.go(self.src)
+        self.assertIs(pane.model,pane.large)
+        self.wait(lambda:pane.model.rowCount()==1052)
+        model = pane.model
+        self.assertEqual(model.index(0,0).data(),"pasta")
+        self.assertTrue(model.isDir(model.index(0,0)))
+        self.assertLess(model.by_path(str(self.src/"item-2.txt")).row(),
+                        model.by_path(str(self.src/"item-10.txt")).row())
+        item = model.by_path(str(self.file))
+        self.assertEqual(item.siblingAtColumn(2).data(),"TXT")
+        self.assertFalse(item.data(Qt.DecorationRole).isNull())
+        grid = pane.stack.currentWidget()
+        grid.setFocus()
+        grid.setCurrentIndex(item)
+        self.wait(lambda: not w.silica_preview.paused.isActive() and
+                  grid.viewport().rect().intersects(grid.visualRect(item)))
+        self.assertEqual(pane.selection(),[self.file])
+        QTest.keyClick(grid,Qt.Key_Space)
+        self.wait(w.silica_preview.popup.isVisible)
+        QTest.keyClick(grid,Qt.Key_Escape)
+        self.assertFalse(w.silica_preview.popup.isVisible())
+        w.hidden()
+        self.wait(lambda:model.rowCount()==1053)
+        self.assertEqual(pane.selection(),[self.file])
+        pane.mode(1)
+        view = pane.stack.currentWidget()
+        view.setCurrentIndex(model.by_path(str(self.file)))
+        view.header().setSortIndicator(1,Qt.DescendingOrder)
+        self.wait(lambda:model.index(1,0).data()=="nota.txt")
+        self.assertEqual(pane.selection(),[self.file])
+        view.selectAll()
+        self.assertIn("1053 selecionados",pane.status.text())
+        added = self.src/"novo.txt"
+        added.touch()
+        self.wait(lambda:model.by_path(str(added)).isValid())
+        self.assertIn("1053 selecionados",pane.status.text())
+        self.assertFalse(view.selectionModel().isSelected(model.by_path(str(added))))
+        added.unlink()
+        self.wait(lambda:not model.by_path(str(added)).isValid())
+        pane.go(self.root)
+        self.wait(lambda:pane.model.rowCount(view.rootIndex())==2)
+        self.assertIs(pane.model,pane.default_model)
+        pane.go(self.src)
+        old = pane.large.token
+        pane.go(self.root)
+        self.assertTrue(old.is_set())
+        pane.large.apply(old,["atrasado"],{"atrasado":0})
+        self.assertEqual(pane.large.rowCount(),0)
+        self.assertEqual(pane.path,self.root)
+
+    def test_directory_provider(self):
+        w = self.window()
+        pane = w.pane()
+        (self.src/"livre").touch()
+        (self.src/"foto.JpG").touch()
+        (self.src/"link").symlink_to(self.file)
+        (self.src/"pasta.txt").mkdir()
+        pane.go(self.src)
+        model = pane.model
+        root = pane.stack.currentWidget().rootIndex()
+        self.wait(lambda:model.rowCount(root)==5)
+        for mode in (0,1):
+            pane.mode(mode)
+            for name,kind in (("livre","Arquivo"),("foto.JpG","JPG"),("link","Atalho"),
+                              ("pasta.txt","Pasta"),("nota.txt","TXT")):
+                idx = model.index(str(self.src/name))
+                self.assertEqual(idx.siblingAtColumn(2).data(),kind)
+                self.assertFalse(idx.data(Qt.DecorationRole).isNull())
+        model.sort(2,Qt.AscendingOrder)
+        self.wait(lambda:model.index(str(self.src/"foto.JpG")).row() <
+                  model.index(str(self.file)).row())
+        model.sort(2,Qt.DescendingOrder)
+        self.wait(lambda:model.index(str(self.src/"foto.JpG")).row() >
+                  model.index(str(self.file)).row())
 
     def test_file_icons(self):
         from artwork import family, trash_icon, EXTENSIONS

@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QDialog,
     QProgressBar, QPushButton, QSizePolicy, QSplitter, QStackedWidget, QTabWidget,
     QToolButton, QTreeView, QVBoxLayout, QWidget)
 from silica4 import Dark, GridDelegate, tool_group, Menu, ToolButton, reveal, application, Window, Surface, SURFACE_GAP, Button, Field, Confirm, IconButton, label
+from large_directory import LargeFiles, large_directory
 from artwork import Previews, color_key, Files, COLORS, folder, symbol
 from transfer import copy_job, publish
 from silica_preview import SilicaPreview
@@ -118,11 +119,16 @@ class LocationBar(QWidget):
 
 
 class Pane(QWidget):
+    directoryLoaded = Signal(str)
+
     def __init__(self, owner, path):
         super().__init__()
         self.owner = owner
         self.model = Files(self,owner.preferences)
         self.model.setFilter(owner.filters())
+        self.default_model = self.model
+        self.large = LargeFiles(self,self.model)
+        self.large.directoryLoaded.connect(self.loaded)
         self.path = None
         self.history = []
         self.position = -1
@@ -193,7 +199,7 @@ class Pane(QWidget):
         tree.header().setSectionsClickable(True)
         tree.header().setSortIndicatorShown(True)
         tree.header().setSortIndicator(0,Qt.AscendingOrder)
-        tree.header().sortIndicatorChanged.connect(self.model.sort)
+        tree.header().sortIndicatorChanged.connect(lambda column, order:self.model.sort(column,order))
         self.address.installEventFilter(self)
         self.status = label("", "hint")
         layout.addWidget(self.status)
@@ -224,8 +230,9 @@ class Pane(QWidget):
             self.stack.currentWidget().setFocus()
 
     def loaded(self, path):
-        if str(self.path) == path:
+        if self.sender() is self.model and str(self.path) == path:
             self.count()
+            self.directoryLoaded.emit(path)
 
     def eventFilter(self, obj, event):
         if obj is self.location_box and event.type() == QEvent.Resize and self.path:
@@ -270,7 +277,11 @@ class Pane(QWidget):
             return
         view = self.stack.currentWidget()
         n = self.model.rowCount(view.rootIndex())
-        selected = len(self.selection())
+        selected = sum(span.height() for span in view.selectionModel().selection()
+                       if span.left() == 0 and span.parent() == view.rootIndex())
+        if self.model is self.large and self.large.running and not n:
+            self.status.setText("Carregando…")
+            return
         self.status.setText(f"{n} itens" + (f"   ·   {selected} selecionados" if selected else ""))
 
     def selection(self):
@@ -298,13 +309,33 @@ class Pane(QWidget):
         self.address.setText(str(path))
         self.address.setToolTip(str(path))
         self.address.setCursorPosition(len(str(path)))
+        use_large = large_directory(path)
+        model = self.large if use_large else self.default_model
+        if model is not self.model:
+            if not use_large:
+                self.large.stop()
+            self.model = model
+            grid = self.stack.widget(0)
+            grid.setBatchSize(2048)
+            grid.setLayoutMode(QListView.Batched if use_large else QListView.SinglePass)
+            header = self.stack.widget(1).header()
+            column, order = header.sortIndicatorSection(), header.sortIndicatorOrder()
+            for i in range(2):
+                view = self.stack.widget(i)
+                previous = view.selectionModel()
+                view.setModel(model)
+                previous.deleteLater()
+                view.selectionModel().selectionChanged.connect(self.count)
+                view.selectionModel().selectionChanged.connect(self.owner.silica_preview.cancel)
+                view.selectionModel().currentChanged.connect(self.owner.silica_preview.cancel)
+            model.sort(column,order)
         root = self.model.setRootPath(str(path))
         for i in range(2):
             view = self.stack.widget(i)
             view.clearSelection()
             view.setRootIndex(root)
             view.scrollToTop()
-        if changed:
+        if changed and not use_large:
             reveal(self.stack.currentWidget().viewport())
         self.prev.setEnabled(self.position > 0)
         self.next.setEnabled(self.position < len(self.history)-1)
@@ -509,6 +540,13 @@ class Atlas(Window):
             self.timer.start()
 
     def paintEvent(self,event):
+        # O interior da Surface é opaco e será pintado pelo próprio painel.
+        # Preserve o vidro e a sombra nas bordas arredondadas.
+        if hasattr(self,"workspace") and self.workspace.isVisible():
+            inner = self.workspace.rect().adjusted(9,9,-9,-12)
+            inner.moveTopLeft(self.workspace.mapTo(self,inner.topLeft()))
+            if inner.contains(event.rect()):
+                return
         super().paintEvent(event)
         if not self.light or not hasattr(self,"tint"):
             return
@@ -539,7 +577,10 @@ class Atlas(Window):
             if target == str(path):
                 item.setSelected(True)
                 break
-        self.tint = QColor(self.preferences.value(color_key(path),"#84a7bf"))
+        tint = QColor(self.preferences.value(color_key(path),"#84a7bf"))
+        if self.tint == tint:
+            return
+        self.tint = tint
         self.update()
 
     def extra_style(self):
@@ -739,6 +780,8 @@ class Atlas(Window):
     def hidden(self):
         self.show_hidden = not self.show_hidden
         self.preferences.setValue("hidden",self.show_hidden)
+        for listing in self.findChildren(LargeFiles):
+            listing.reload()
         for model in self.findChildren(Files):
             model.setFilter(self.filters())
 
