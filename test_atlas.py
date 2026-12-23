@@ -453,7 +453,7 @@ class Tests(unittest.TestCase):
     def test_trash_sidebar(self):
         w = self.window()
         item = w.sidebar.findItems("Lixeira",Qt.MatchExactly)[0]
-        with patch("atlas.Trash") as dialog:
+        with patch("trash_view.Trash") as dialog:
             w.visit(item)
             dialog.return_value.open.assert_called_once()
         from widgets import Destination

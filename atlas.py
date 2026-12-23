@@ -21,7 +21,6 @@ from silica_preview import SilicaPreview
 from decisions import conflict
 from operations import InvalidMove, Cancelled, Decisions, disk_error, explain, identity, move_items
 from disks import protected
-from trash_view import Trash
 from details import DetailsDialog, size_text
 from widgets import Grid, Details, Destination
 
@@ -1183,6 +1182,7 @@ class Atlas(Window):
 
     def visit(self,item):
         if item.data(Qt.UserRole+1)=="trash":
+            from trash_view import Trash
             dialog = Trash(self)
             dialog.finished.connect(self.sync_place)
             dialog.setAttribute(Qt.WA_DeleteOnClose)
@@ -1291,7 +1291,7 @@ class Atlas(Window):
         super().closeEvent(event)
 
 
-if __name__=="__main__":
+def main():
     app = application()
     app.setApplicationName("Atlas")
     app.setDesktopFileName("atlas")
@@ -1299,4 +1299,8 @@ if __name__=="__main__":
     path = Path(sys.argv[1]).expanduser() if len(sys.argv)>1 else Path.home()
     window = Atlas(path)
     window.show()
-    sys.exit(app.exec())
+    return app.exec()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

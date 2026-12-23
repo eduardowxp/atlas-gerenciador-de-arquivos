@@ -15,12 +15,12 @@ if [[ ! -x "$venv/bin/python" ]]; then
     python3 -m venv "$venv"
 fi
 "$venv/bin/python" -m pip install --disable-pip-version-check --timeout 90 -e "$silica"
-(cd "$base"; "$venv/bin/python" -B -c 'import atlas')
+(cd "$base"; "$venv/bin/python" -E -s -c 'import atlas')
 mkdir -p "$HOME/.local/bin" "$data/applications" "$data/icons/hicolor/scalable/apps"
 install -m644 "$base/atlas.svg" "$data/icons/hicolor/scalable/apps/atlas.svg"
 {
     echo '#!/usr/bin/env bash'
-    printf 'exec %q -E -s -B %q "$@"\n' "$venv/bin/python" "$base/atlas.py"
+    printf 'exec %q -E -s %q "$@"\n' "$venv/bin/python" "$base/iniciar.py"
 } > "$HOME/.local/bin/atlas"
 chmod 755 "$HOME/.local/bin/atlas"
 cat > "$data/applications/atlas.desktop" <<EOF
