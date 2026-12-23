@@ -1,0 +1,208 @@
+import tempfile
+import threading
+import time
+import unittest
+import zipfile
+from pathlib import Path
+from unittest.mock import patch
+
+from PySide6.QtCore import QPoint, QRect, QSize, Qt, QSettings
+from PySide6.QtGui import QImage
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication, QSpinBox
+from atlas import Atlas, application
+from preview_data import ImageCache, read_preview
+from silica_preview import placement
+
+
+class PreviewTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = application()
+        cls.app.setQuitOnLastWindowClosed(False)
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.settings = QSettings(str(self.root/"test.ini"), QSettings.IniFormat)
+        self.settings.setValue("previews",False)
+        config = patch("silica4.QSettings",return_value=self.settings)
+        config.start()
+        self.addCleanup(config.stop)
+        self.folder = self.root/"exemplos"
+        self.folder.mkdir()
+        self.txt = self.folder/"nota.txt"
+        self.txt.write_text("<b>texto simples</b>")
+        self.pic = self.folder/"foto.png"
+        self.image = QImage(140,100,QImage.Format_RGB32)
+        self.image.fill(Qt.red)
+        self.image.save(str(self.pic))
+        self.w = Atlas(self.folder,False)
+        self.addCleanup(self.w.close)
+        self.w.resize(750,520)
+        self.w.show()
+        self.ctrl = self.w.silica_preview
+        self.popup = self.ctrl.popup
+        self.pane = self.w.pane()
+        self.view = self.pane.stack.currentWidget()
+        self.view.setFocus()
+        self.wait(lambda:self.view.model().rowCount(self.view.rootIndex())==2)
+        self.wait(lambda:not self.ctrl.paused.isActive())
+
+    def wait(self,predicate):
+        limit=time.monotonic()+5
+        while time.monotonic()<limit:
+            QTest.qWait(15)
+            if predicate():
+                return
+        self.fail("Tempo de espera esgotado")
+
+    def point(self,path):
+        return self.view.visualRect(self.view.model().index(str(path))).center()
+
+    def hover(self,path):
+        viewport = self.view.viewport()
+        QTest.mouseMove(viewport,QPoint(5,viewport.height()-12))
+        QTest.mouseMove(viewport,self.point(path))
+
+    def test_hover_click_and_escape(self):
+        self.assertEqual(self.ctrl.delay,200)
+        self.hover(self.txt)
+        QTest.qWait(80)
+        self.assertFalse(self.popup.isVisible())
+        self.wait(lambda:self.popup.content.text().startswith("<b>"))
+        self.assertEqual(self.popup.content.textFormat(),Qt.PlainText)
+        self.assertIs(self.app.focusWidget(),self.view)
+        self.assertTrue(self.popup.windowFlags() & Qt.WindowTransparentForInput)
+        self.assertTrue(self.popup.width()<=328 and self.popup.height()<=272)
+        QTest.mouseClick(self.view.viewport(),Qt.LeftButton,pos=self.point(self.txt))
+        self.assertFalse(self.popup.isVisible())
+        self.assertEqual(self.pane.selection(),[self.txt])
+        QTest.keyClick(self.view,Qt.Key_Space)
+        self.wait(self.popup.isVisible)
+        self.assertTrue(self.ctrl.expanded)
+        self.assertTrue(self.popup.width()<=720 and self.popup.height()<=540)
+        QTest.keyClick(self.view,Qt.Key_Escape)
+        self.assertFalse(self.popup.isVisible())
+
+    def test_motion_switch_and_thumbnail(self):
+        from PySide6.QtGui import QIcon, QPixmap
+        info = self.view.model().fileInfo(self.view.model().index(str(self.pic)))
+        key = (info.absoluteFilePath(),info.size(),info.lastModified().toMSecsSinceEpoch(),
+               info.metadataChangeTime().toMSecsSinceEpoch())
+        self.view.model().cache[key] = QIcon(QPixmap.fromImage(self.image))
+        release = threading.Event()
+        def decode(path,kind,size,token):
+            release.wait(3)
+            return {"detail":"140 × 100 px"},self.image
+        viewport = self.view.viewport()
+        self.hover(self.txt)
+        QTest.qWait(120)
+        QTest.mouseMove(viewport,self.point(self.txt)+QPoint(12,0))
+        QTest.qWait(100)
+        self.assertFalse(self.popup.isVisible())
+        self.wait(lambda:bool(self.popup.content.text()))
+        self.assertEqual(self.popup.fade.duration(),80)
+        with patch("silica_preview.read_preview",side_effect=decode):
+            try:
+                QTest.mouseMove(viewport,self.point(self.pic))
+                self.assertEqual(self.ctrl.timer.interval(),80)
+                self.assertTrue(self.popup.isVisible())
+                self.wait(lambda:self.popup.title.text()==self.pic.name)
+                pixels = self.popup.content.pixmap().toImage()
+                self.assertEqual(pixels.pixelColor(10,10).name(),"#ff0000")
+            finally:
+                release.set()
+            self.wait(lambda:"px" in self.popup.detail.text())
+            self.assertIs(self.popup,self.ctrl.popup)
+
+    def test_list_cache_and_change(self):
+        self.pane.mode(1)
+        self.view=self.pane.stack.currentWidget()
+        self.view.setFocus()
+        self.view.setCurrentIndex(self.view.model().index(str(self.pic)))
+        with patch("silica_preview.read_preview",wraps=read_preview) as reader:
+            for _ in range(2):
+                QTest.keyClick(self.view,Qt.Key_Space)
+                self.wait(lambda:"px" in self.popup.detail.text())
+                self.assertTrue(self.ctrl.cache.used>0)
+                QTest.keyClick(self.view,Qt.Key_Space)
+                self.assertFalse(self.popup.isVisible())
+            self.assertEqual(reader.call_count,1)
+            QTest.keyClick(self.view,Qt.Key_Space)
+            self.wait(self.popup.isVisible)
+            self.image.fill(Qt.blue)
+            self.image.save(str(self.pic))
+            self.wait(lambda:not self.popup.isVisible())
+            self.assertEqual(self.ctrl.cache.used,0)
+            QTest.keyClick(self.view,Qt.Key_Space)
+            self.wait(lambda:"px" in self.popup.detail.text())
+            self.assertEqual(reader.call_count,2)
+            self.w.purge_previews()
+            self.assertFalse(self.popup.isVisible())
+            self.assertEqual(self.ctrl.cache.used,0)
+
+    def test_cancel_and_scroll(self):
+        self.ctrl.delay=200
+        started=threading.Event()
+        stopped=threading.Event()
+        def read(path,kind,size,token):
+            started.set()
+            if token.wait(2):
+                stopped.set()
+            return {"text":"antigo"},QImage()
+        with patch("silica_preview.read_preview",side_effect=read):
+            self.hover(self.txt)
+            self.wait(started.is_set)
+            self.hover(self.pic)
+            self.wait(stopped.is_set)
+            self.view.verticalScrollBar().sliderPressed.emit()
+            self.assertIsNone(self.ctrl.path)
+            self.assertFalse(self.popup.isVisible())
+        self.ctrl.enabled=False
+        self.hover(self.txt)
+        self.assertFalse(self.ctrl.timer.isActive())
+
+    def test_limits(self):
+        cache = ImageCache(self.image.sizeInBytes())
+        for n in range(3):
+            cache.put((n,),{},self.image,threading.Event())
+        self.assertIsNone(cache.get((1,)))
+        self.assertIsNotNone(cache.get((2,)))
+        self.assertLessEqual(cache.used,cache.limit)
+        area=QRect(-900,60,480,320)
+        for pos in (area.topLeft(),area.bottomRight()):
+            for expanded in (True,False):
+                self.assertTrue(area.contains(placement(area,pos,QSize(720,540),expanded)))
+
+    def test_static_only(self):
+        marker=self.root/"executado"
+        self.txt.write_text("#!/bin/sh\ntouch "+str(marker))
+        self.txt.chmod(0o700)
+        self.assertEqual(read_preview(self.txt,"script",300,threading.Event())[0],{})
+        self.assertFalse(marker.exists())
+        self.pic.write_bytes(b"not an image")
+        self.assertTrue(read_preview(self.pic,"photo",300,threading.Event())[1].isNull())
+        with self.pic.open("wb") as f:
+            f.truncate(70<<20)
+        self.assertTrue(read_preview(self.pic,"photo",300,threading.Event())[1].isNull())
+        archive=self.root/"teste.zip"
+        with zipfile.ZipFile(archive,"w") as z:
+            z.writestr("../executado","dados")
+        data,_ = read_preview(archive,"archive",300,threading.Event())
+        self.assertEqual(data["text"],"../executado")
+        self.assertFalse(marker.exists())
+
+    def test_preferences(self):
+        from PySide6.QtCore import QTimer
+        from silica4 import Switch
+        def change():
+            dialog=QApplication.activeModalWidget()
+            dialog.findChild(QSpinBox).setValue(900)
+            dialog.findChild(Switch).click()
+            dialog.accept()
+        QTimer.singleShot(25,change)
+        self.ctrl.configure()
+        self.assertFalse(self.ctrl.enabled)
+        self.assertEqual(self.settings.value("preview/delay"),900)

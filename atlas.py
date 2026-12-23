@@ -1,0 +1,1259 @@
+"""Atlas · arquivos locais em duas vistas independentes."""
+import json
+import os
+from pathlib import Path
+import stat
+import sys
+import threading
+
+from PySide6.QtCore import (QStorageInfo, QDir, QEvent, QFile, QMimeData, QObject, QProcess, QSize,
+    QStandardPaths, QThread, QTimer, QUrl, Qt, Signal)
+from PySide6.QtGui import QColor, QPainter, QRadialGradient, QDesktopServices, QIcon, QKeySequence, QShortcut
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QDialog,
+    QHBoxLayout, QLabel, QLineEdit, QListView, QListWidget, QListWidgetItem,
+    QProgressBar, QPushButton, QSizePolicy, QSplitter, QStackedWidget, QTabWidget,
+    QToolButton, QTreeView, QVBoxLayout, QWidget)
+from silica4 import Dark, GridDelegate, tool_group, Menu, ToolButton, reveal, application, Window, Surface, SURFACE_GAP, Button, Field, Confirm, IconButton, label
+from artwork import Previews, color_key, Files, COLORS, folder, symbol
+from transfer import copy_job, publish
+from silica_preview import SilicaPreview
+from decisions import conflict
+from operations import InvalidMove, Cancelled, Decisions, disk_error, explain, identity, move_items
+from disks import protected
+from trash_view import Trash
+from details import DetailsDialog, size_text
+from widgets import Grid, Details, Destination
+
+ROOT = Path(__file__).resolve().parent
+
+
+def ask(parent, title, text="", secret=False):
+    dialog = Confirm(parent, title, "Este dispositivo está protegido por criptografia. Digite a senha do volume." if secret else "Nome", "Desbloquear e montar" if secret else "Confirmar")
+    field = Field("Senha" if secret else "Nome")
+    if secret:
+        field.setEchoMode(QLineEdit.Password)
+    field.setText(text)
+    field.selectAll()
+    dialog.layout().insertWidget(2, field)
+    field.returnPressed.connect(dialog.accept)
+    field.setFocus()
+    accepted = dialog.exec()
+    value = field.text() if accepted else ""
+    field.clear()
+    dialog.deleteLater()
+    return value
+
+
+def destination(parent, name):
+    if name in ("", ".", "..") or "/" in name or "\0" in name:
+        raise ValueError("Escolha um nome válido, sem barras.")
+    return parent / name
+
+
+class Copy(QThread):
+    event = Signal(str, object)
+
+    def __init__(self, sources, target, parent):
+        super().__init__(parent)
+        self.sources, self.target = sources, target
+        self.stop = threading.Event()
+
+    def ask(self, kind, source, target):
+        ready = threading.Event()
+        result = []
+        self.event.emit("conflict", (kind,source,target,ready,result))
+        while not ready.wait(.1):
+            if self.stop.is_set():
+                raise Cancelled
+        return result[0] if result else ("cancel", False)
+
+    def run(self):
+        try:
+            def emit(key, value):
+                if key not in ("status", "log"):
+                    self.event.emit(key, value)
+            fs = bytes(QStorageInfo(str(self.target)).fileSystemType()).decode(errors="replace")
+            copy_job(self.sources, self.target, self.stop, emit, self.ask, fs)
+        except Exception as exc:
+            self.event.emit("error", str(exc))
+
+
+def tool(key, tip, callback, light):
+    b = ToolButton()
+    b.setProperty("symbol", key)
+    b.setIcon(symbol(key, light))
+    b.setIconSize(QSize(18,18))
+    b.setToolTip(tip)
+    b.setAccessibleName(tip)
+    b.setFixedSize(30,30)
+    b.clicked.connect(lambda: callback())
+    return b
+
+
+class LocationBar(QWidget):
+    """A mesma barra acompanha o painel entre o cabeçalho e a divisão."""
+    def __init__(self, pane):
+        super().__init__()
+        self.pane = pane
+        box = QVBoxLayout(self)
+        box.setContentsMargins(0,0,0,0)
+        box.setSpacing(2)
+        self.row = QHBoxLayout()
+        self.row.setSpacing(6)
+        box.addLayout(self.row)
+
+    def resizeEvent(self,event):
+        super().resizeEvent(event)
+        location = self.pane.location_box
+        inline = self.row.indexOf(location) >= 0
+        narrow = self.parentWidget() is self.pane and self.contentsRect().width() < 266
+        if narrow and inline:
+            self.row.removeWidget(location)
+            self.row.insertStretch(1)
+            self.layout().addWidget(location)
+        elif not narrow and not inline:
+            self.layout().removeWidget(location)
+            self.row.takeAt(1)
+            self.row.insertWidget(1,location,1)
+
+
+class Pane(QWidget):
+    def __init__(self, owner, path):
+        super().__init__()
+        self.owner = owner
+        self.model = Files(self,owner.preferences)
+        self.model.setFilter(owner.filters())
+        self.path = None
+        self.history = []
+        self.position = -1
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0,0,0,0)
+        layout.setSpacing(8)
+        self.bar = LocationBar(self)
+        layout.addWidget(self.bar)
+        self.toolbar = self.bar.row
+        def control(key, title, fn):
+            return tool(key, title, fn, owner.light)
+        self.prev = control("back","Voltar",lambda:self.step(-1))
+        self.next = control("forward","Avançar",lambda:self.step(1))
+        up = control("up","Subir uma pasta",lambda:self.go(self.path.parent))
+        self.toolbar.addWidget(tool_group(self.prev,self.next,up))
+        self.address = Field("Localização")
+        self.address.setMinimumWidth(90)
+        self.address.returnPressed.connect(self.enter_path)
+        self.location_box = QStackedWidget()
+        self.location_box.setSizePolicy(QSizePolicy.Ignored,QSizePolicy.Fixed)
+        self.place_name = Button("")
+        self.place_name.setObjectName("placeName")
+        self.place_name.setSizePolicy(QSizePolicy.Ignored,QSizePolicy.Fixed)
+        self.place_name.clicked.connect(self.edit_path)
+        self.location_box.addWidget(self.place_name)
+        self.location_box.addWidget(self.address)
+        self.location_box.setFixedHeight(32)
+        self.toolbar.addWidget(self.location_box,1)
+        self.grid_btn = control("grid","Miniaturas",lambda:self.mode(0))
+        self.list_btn = control("list","Lista",lambda:self.mode(1))
+        self.toolbar.addWidget(tool_group(self.grid_btn,self.list_btn))
+        self.location_box.installEventFilter(self)
+        self.stack = QStackedWidget()
+        layout.addWidget(self.stack,1)
+        grid = Grid()
+        grid.setItemDelegate(GridDelegate(grid))
+        grid.setViewMode(QListView.IconMode)
+        grid.setResizeMode(QListView.Adjust)
+        grid.setMovement(QListView.Static)
+        grid.setIconSize(QSize(96,80))
+        grid.setGridSize(GridDelegate.SIZE)
+        grid.setUniformItemSizes(True)
+        grid.setWordWrap(True)
+        grid.setWrapping(True)
+        tree = Details()
+        tree.setSelectionBehavior(QAbstractItemView.SelectRows)
+        tree.setRootIsDecorated(False)
+        tree.setItemsExpandable(False)
+        tree.setUniformRowHeights(True)
+        tree.setIconSize(QSize(25,25))
+        for view in (grid, tree):
+            view.setModel(self.model)
+            view.enable_drop(self)
+            view.setSelectionMode(QAbstractItemView.ExtendedSelection)
+            view.setEditTriggers(QAbstractItemView.NoEditTriggers)
+            view.setVerticalScrollMode(QAbstractItemView.ScrollPerPixel)
+            view.setContextMenuPolicy(Qt.CustomContextMenu)
+            view.customContextMenuRequested.connect(self.menu)
+            view.activated.connect(self.open_index)
+            view.selectionModel().selectionChanged.connect(self.count)
+            view.viewport().installEventFilter(self)
+            view.installEventFilter(self)
+            owner.silica_preview.attach(view)
+            self.stack.addWidget(view)
+        tree.setColumnWidth(0,235)
+        tree.setColumnWidth(1,95)
+        tree.setColumnWidth(2,125)
+        tree.header().setSectionsClickable(True)
+        tree.header().setSortIndicatorShown(True)
+        tree.header().setSortIndicator(0,Qt.AscendingOrder)
+        tree.header().sortIndicatorChanged.connect(self.model.sort)
+        self.address.installEventFilter(self)
+        self.status = label("", "hint")
+        layout.addWidget(self.status)
+        self.model.directoryLoaded.connect(self.loaded)
+        self.model.rowsInserted.connect(lambda *_:self.count())
+        self.model.rowsRemoved.connect(lambda *_:self.count())
+        self.go(path if path.is_dir() else Path.home())
+        self.mode(owner.preferences.value("mode",0,type=int))
+
+    def fit_title(self):
+        # Limite a área clicável ao texto para deixar o vidro livre para arraste.
+        title = "Início" if self.path == Path.home() else self.path.name or "Sistema"
+        metrics = self.place_name.fontMetrics()
+        width = max(0,self.location_box.width()-20)
+        visible = metrics.elidedText(title, Qt.ElideMiddle, width)
+        self.place_name.setText(visible.replace("&","&&"))
+        self.place_name.setMaximumWidth(metrics.horizontalAdvance(title)+20)
+
+    def edit_path(self):
+        self.activate()
+        self.location_box.setCurrentWidget(self.address)
+        self.address.setText(str(self.path))
+        self.address.setFocus()
+        self.address.selectAll()
+
+    def enter_path(self):
+        if self.go(Path(self.address.text()).expanduser()):
+            self.stack.currentWidget().setFocus()
+
+    def loaded(self, path):
+        if str(self.path) == path:
+            self.count()
+
+    def eventFilter(self, obj, event):
+        if obj is self.location_box and event.type() == QEvent.Resize and self.path:
+            self.fit_title()
+        if obj is self.address:
+            if event.type()==QEvent.FocusOut:
+                self.location_box.setCurrentWidget(self.place_name)
+            elif event.type()==QEvent.KeyPress and event.key()==Qt.Key_Escape:
+                self.stack.currentWidget().setFocus()
+                return True
+        if event.type() in (QEvent.FocusIn, QEvent.MouseButtonPress):
+            self.activate()
+        return False
+
+    def activate(self):
+        page = self.parentWidget()
+        if isinstance(page, QSplitter):
+            page.active = self
+            for i in range(page.count()):
+                pane = page.widget(i)
+                pane.place_name.setProperty("currentPane",pane is self)
+                pane.place_name.style().unpolish(pane.place_name)
+                pane.place_name.style().polish(pane.place_name)
+                pane.address.setObjectName("activePath" if pane is self else "")
+                pane.address.style().unpolish(pane.address)
+                pane.address.style().polish(pane.address)
+            self.owner.title()
+
+    def mode(self, index):
+        self.activate()
+        self.owner.silica_preview.cancel()
+        self.stack.setCurrentIndex(index)
+        self.status.setIndent(GridDelegate.INSET if index == 0 else 6)
+        for i, btn in enumerate((self.grid_btn,self.list_btn)):
+            btn.setCheckable(True)
+            btn.setChecked(i == index)
+        self.owner.preferences.setValue("mode",index)
+        self.count()
+
+    def count(self):
+        if not hasattr(self, "status"):
+            return
+        view = self.stack.currentWidget()
+        n = self.model.rowCount(view.rootIndex())
+        selected = len(self.selection())
+        self.status.setText(f"{n} itens" + (f"   ·   {selected} selecionados" if selected else ""))
+
+    def selection(self):
+        view = self.stack.currentWidget()
+        return [Path(self.model.filePath(i)) for i in view.selectionModel().selectedIndexes()
+                if i.column() == 0 and i.parent() == view.rootIndex()]
+
+    def go(self, path, remember=True):
+        self.owner.silica_preview.cancel()
+        path = Path(os.path.abspath(path))
+        if not path.is_dir() or not os.access(path,os.R_OK|os.X_OK):
+            if self.path is None and path != Path.home():
+                return self.go(Path.home())
+            self.owner.message("Você não tem permissão para acessar esta pasta." if path.is_dir() else "Esta pasta não está mais disponível.")
+            return False
+        if remember and path != self.path:
+            self.history[self.position+1:] = [path]
+            self.position += 1
+        changed = self.path is not None and self.path != path
+        self.path = path
+        title = "Início" if path == Path.home() else path.name or "Sistema"
+        self.fit_title()
+        self.place_name.setToolTip(str(path)+"  ·  Ctrl+L")
+        self.place_name.setAccessibleName("Editar caminho de "+title)
+        self.address.setText(str(path))
+        self.address.setToolTip(str(path))
+        self.address.setCursorPosition(len(str(path)))
+        root = self.model.setRootPath(str(path))
+        for i in range(2):
+            view = self.stack.widget(i)
+            view.clearSelection()
+            view.setRootIndex(root)
+            view.scrollToTop()
+        if changed:
+            reveal(self.stack.currentWidget().viewport())
+        self.prev.setEnabled(self.position > 0)
+        self.next.setEnabled(self.position < len(self.history)-1)
+        self.activate()
+        self.count()
+        return True
+
+    def step(self, delta):
+        new = self.position + delta
+        if 0 <= new < len(self.history):
+            self.position = new
+            if not self.go(self.history[new], False):
+                self.position -= delta
+
+    def open_index(self, index):
+        path = Path(self.model.filePath(index))
+        if not index.isValid():
+            return
+        if path.is_symlink() and not path.exists():
+            self.owner.message("O destino deste link não está mais disponível.")
+            return
+        if path.is_dir():
+            self.go(path)
+            return
+        if not path.is_file() or not os.access(path,os.R_OK):
+            self.owner.message("Não foi possível acessar este arquivo.")
+            return
+        if os.access(path,os.X_OK) or path.suffix.lower() in (".desktop",".sh",".appimage",".exe",".bat",".run"):
+            if not Confirm(self.owner,"Abrir arquivo executável?",
+                           "Este arquivo pode executar código no seu computador.","Abrir").exec():
+                return
+        if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(path))):
+            self.owner.message("Nenhum aplicativo abriu o arquivo.")
+
+    def menu(self, pos):
+        self.activate()
+        owner = self.owner
+        view = self.stack.currentWidget()
+        idx = view.indexAt(pos)
+        if not idx.isValid():
+            view.clearSelection()
+        elif not view.selectionModel().isSelected(idx):
+            view.setCurrentIndex(idx)
+        paths = self.selection()
+        menu = Menu(self)
+        if idx.isValid():
+            menu.addAction("Abrir",lambda:self.open_index(idx))
+            path = Path(self.model.filePath(idx))
+            if path.is_dir():
+                menu.addAction("Abrir em nova aba",lambda:owner.new_tab(path))
+                owner.favorite_action(menu,path)
+                colors = Menu(menu, "Cor da pasta")
+                menu.addMenu(colors)
+                for name, code in COLORS.items():
+                    colors.addAction(folder(code), name, lambda checked=False,c=code:owner.color(path,c))
+                colors.addAction("Restaurar padrão",lambda:owner.color(path,None))
+            menu.addSeparator()
+            menu.addAction("Copiar",owner.copy)
+            menu.addAction("Cópia segura para…",owner.choose_copy)
+            menu.addAction("Mover para…",owner.move)
+            if owner.other():
+                menu.addAction("Copiar para o outro painel",lambda:owner.start_copy(paths,owner.other().path))
+            if len(paths)==1:
+                menu.addAction("Renomear",owner.rename)
+            menu.addAction("Detalhes    Alt+Enter",owner.details)
+            menu.addAction("Mover para a lixeira",owner.trash)
+            menu.addSeparator()
+        menu.addAction("Nova pasta",owner.mkdir)
+        menu.addAction("Colar com verificação",owner.paste).setEnabled(owner.can_paste())
+        menu.addAction("Mostrar ocultos",owner.hidden).setCheckable(True)
+        menu.actions()[-1].setChecked(owner.show_hidden)
+        menu.exec(view.viewport().mapToGlobal(pos))
+        menu.deleteLater()
+
+
+class Atlas(Window):
+    def __init__(self, path=None, scan=True):
+        super().__init__("Atlas", app_id="Atlas", light=True, theme_switch=True, opacity_switch=True)
+        # Restrinja o arquivo antes de gravar caminhos de favoritos.
+        config = Path(self.preferences.fileName())
+        try:
+            config.parent.mkdir(exist_ok=True,parents=True,mode=0o700)
+            fd = os.open(config,os.O_CREAT|os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,0o600)
+            try:
+                info = os.fstat(fd)
+                if stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and info.st_nlink == 1:
+                    os.fchmod(fd,0o600)
+            finally:
+                os.close(fd)
+        except OSError:
+            print("Atlas não conseguiu restringir as permissões das preferências.",file=sys.stderr)
+        self.resize(1140,740)
+        self.setMinimumSize(730,490)
+        self.body.setSpacing(2)
+        self.caption.setObjectName("atlasCaption")
+        self.docked = None
+        self.brand = QLabel()
+        self.brand.setPixmap(symbol("atlas",self.light).pixmap(22,22))
+        self.titlebar.layout().insertWidget(0,self.brand)
+        self.titlebar.layout().insertSpacing(1,2)
+        self.brand.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self.titlebar.layout().setContentsMargins(8,0,0,0)
+        self.titlebar.layout().setSpacing(2)
+        self.header_slot = QWidget()
+        self.header_slot_layout = QHBoxLayout(self.header_slot)
+        self.header_slot_layout.setContentsMargins(0,0,4,0)
+        self.titlebar.layout().insertWidget(3,self.header_slot,1)
+        self.header.setSpacing(6)
+        self.tint = QColor("#84a7bf")
+        self.previews = Previews(self)
+        self.silica_preview = SilicaPreview(self)
+        for key in self.preferences.allKeys():
+            if key.startswith("folders/") and key.endswith("/color"):
+                self.preferences.setValue(color_key(key[7:-6]),self.preferences.value(key))
+                self.preferences.remove(key)
+        self.show_hidden = self.preferences.value("hidden",False,type=bool)
+        self.transfer = self.operation = None
+        self.disk_data = []
+        self.scanner = QProcess(self)
+        self.scanner.finished.connect(self.scanned)
+        self.scanner.errorOccurred.connect(lambda:self.message("Não foi possível listar os discos."))
+        self.options_button = tool("more","Opções",self.options,self.light)
+        self.header.insertWidget(0,tool_group(
+            tool("add","Nova aba · Ctrl+T",self.new_tab,self.light),
+            tool("split","Dividir ou reunir · F3",self.split,self.light),
+            self.options_button))
+        self.tabs = QTabWidget()
+        self.tabs.setDocumentMode(True)
+        self.tabs.setTabBarAutoHide(True)
+        self.tabs.tabBar().setDrawBase(False)
+        self.tabs.setMovable(True)
+        self.tabs.setTabsClosable(False)
+        self.tabs.tabCloseRequested.connect(self.close_tab)
+        self.tabs.currentChanged.connect(self.title)
+        self.favorites = self.preferences.value("favorites",[],type=list)
+        self.sidebar = QListWidget()
+        self.disks = QListWidget()
+        self.rail = Surface(recessed=True)
+        side = self.rail.body
+        side.setSpacing(4)
+        for view,title,weight in ((self.sidebar,"Favoritos",3),(self.disks,"Discos",2)):
+            view.setObjectName("side" if view is self.sidebar else "drives")
+            view.setAccessibleName(title)
+            view.setFixedWidth(208)
+            view.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+            view.setVerticalScrollMode(QAbstractItemView.ScrollPerPixel)
+            view.setIconSize(QSize(19,19))
+            view.itemClicked.connect(self.visit)
+            view.installEventFilter(self)
+            view.setContextMenuPolicy(Qt.CustomContextMenu)
+            section = label(title.upper(), "section")
+            side.addWidget(section)
+            side.addWidget(view,weight)
+        self.sidebar.customContextMenuRequested.connect(self.favorite_menu)
+        self.disks.customContextMenuRequested.connect(self.disk_menu)
+        main = QHBoxLayout()
+        main.setSpacing(SURFACE_GAP)
+        main.addWidget(self.rail)
+        self.workspace = Surface()
+        self.workspace.body.addWidget(self.tabs,1)
+        main.addWidget(self.workspace,1)
+        self.body.addLayout(main,1)
+        footer = QHBoxLayout()
+        self.info = label("", "hint")
+        self.info.setTextFormat(Qt.PlainText)
+        self.info.setWordWrap(True)
+        self.info.hide()
+        self.progress = QProgressBar()
+        self.progress.setRange(0,100)
+        self.progress.setFixedHeight(8)
+        self.progress.setTextVisible(False)
+        self.copy_box = QWidget()
+        track = QVBoxLayout(self.copy_box)
+        track.setContentsMargins(8,4,8,4)
+        self.phase = label("", "hint")
+        self.phase.setTextFormat(Qt.PlainText)
+        track.addWidget(self.phase)
+        track.addWidget(self.progress)
+        self.copy_box.hide()
+        self.cancel = Button("Cancelar")
+        self.cancel.clicked.connect(self.stop_copy)
+        self.progress.hide()
+        self.cancel.hide()
+        self.undo_items = []
+        self.undo_button = Button("Desfazer")
+        self.undo_button.clicked.connect(self.undo)
+        self.undo_button.hide()
+        footer.addWidget(self.info,1)
+        footer.addWidget(self.undo_button)
+        footer.addWidget(self.copy_box,3)
+        footer.addWidget(self.cancel)
+        self.workspace.body.setSpacing(4)
+        self.workspace.body.addLayout(footer)
+        self.build_side()
+        self.new_tab(path or Path.home())
+        self.setFocus()
+        self.shortcuts()
+        self.timer = QTimer(self,interval=6000)
+        self.timer.timeout.connect(self.scan)
+        if scan:
+            self.scan()
+            self.timer.start()
+
+    def paintEvent(self,event):
+        super().paintEvent(event)
+        if not self.light or not hasattr(self,"tint"):
+            return
+        area = self.rect() if self.isMaximized() else self.rect().adjusted(15,15,-15,-20)
+        glow = QRadialGradient(area.left()+120,area.top()+65,area.width()*.82)
+        tint = QColor(self.tint)
+        tint.setAlpha(28)
+        glow.setColorAt(0,tint)
+        tint.setAlpha(0)
+        glow.setColorAt(1,tint)
+        with QPainter(self) as painter:
+            painter.setRenderHint(QPainter.Antialiasing)
+            painter.setBrush(glow)
+            painter.setPen(Qt.NoPen)
+            radius = 0 if self.isMaximized() else self.radius
+            painter.drawRoundedRect(area,radius,radius)
+
+    def sync_place(self):
+        if not self.page():
+            return
+        path = self.pane().path
+        self.sidebar.clearSelection()
+        self.disks.clearSelection()
+        for item in self.places():
+            target = item.data(Qt.UserRole)
+            if isinstance(target,dict):
+                target = target.get("mountpoint")
+            if target == str(path):
+                item.setSelected(True)
+                break
+        self.tint = QColor(self.preferences.value(color_key(path),"#84a7bf"))
+        self.update()
+
+    def extra_style(self):
+        rgb = "32,56,65" if self.light else "232,232,235"
+        ink = "#263e4c" if self.light else Dark.text
+        soft = "#516671" if self.light else "#abbac5"
+        selection = "rgba(65,123,162,38)" if self.light else Dark.accent
+        edge = "rgba(65,123,162,98)" if self.light else "rgba(224,229,235,22)"
+        tab = f"rgba({rgb},23)" if self.light else Dark.accent
+        return f"""
+        QTabWidget::pane, QListView, QTreeView, QStackedWidget, QHeaderView {{border:none;outline:none}}
+        QPushButton#placeName {{color:{soft};text-align:left;padding:3px 8px}}
+        QPushButton#placeName[currentPane="true"] {{color:{ink}}}
+        QLabel#atlasCaption {{font-size:15px;font-weight:600}}
+        QLabel#section {{font-size:12px;font-weight:600;letter-spacing:1px;color:{soft};padding:4px 10px}}
+        QToolButton:focus, QPushButton#placeName:focus {{border:1px solid {soft}}}
+        QListWidget#side::item:selected {{background:{selection};border-color:{edge};color:{ink};font-weight:600}}
+        QTabBar::tab {{color:{soft};padding:3px 10px;border-radius:11px;margin:1px}}
+        QTabBar::tab:selected, QToolButton:checked {{background:{tab};color:{ink}}}
+        QToolButton {{border:none;border-radius:15px}}
+        QToolButton:hover, QTabBar::tab:hover {{background:rgba({rgb},17)}}
+        QLineEdit {{padding:4px 9px; border-radius:12px; background:rgba({rgb},10);border:1px solid transparent}}
+        QLineEdit#activePath {{border-color:rgba({rgb},43)}}
+        QLineEdit:focus {{border-color:{soft}}}
+        QListView::item,QTreeView::item {{border:1px solid transparent;border-radius:10px;padding:4px}}
+        QListView::item:hover,QTreeView::item:hover {{background:rgba({rgb},14)}}
+        QListView::item:selected,QTreeView::item:selected {{background:{selection};border-color:{edge};color:{ink}}}
+        QListWidget#side::item {{padding:4px 8px; margin:1px}}
+        QListWidget#drives::item {{padding:0px; margin:0px}}
+        QHeaderView::section {{padding:6px; color:{soft}; background:transparent; border:none}}
+        QSplitter::handle {{background:rgba({rgb},24);margin:4px 0}}
+        QProgressBar {{border:none;border-radius:6px;background:rgba({rgb},20);text-align:center}}
+        QProgressBar::chunk {{background:rgba({rgb},175);border-radius:4px}}
+        QProgressBar#space {{background:rgba({rgb},27);border-radius:2px}}
+        QProgressBar#space::chunk {{background:rgba({rgb},118);border-radius:2px}}
+        QLabel#diskSpace {{font-size:12px;color:{soft}}}
+        """
+
+    def set_light(self,enabled,*,remember=True):
+        super().set_light(enabled,remember=remember)
+        if hasattr(self,"sidebar"):
+            self.silica_preview.cancel()
+            self.brand.setPixmap(symbol("atlas",self.light).pixmap(22,22))
+            self.build_side()
+            for b in self.findChildren(QToolButton):
+                if key := b.property("symbol"):
+                    b.setIcon(symbol(key,self.light))
+
+    def message(self,text):
+        self.undo_button.hide()
+        self.info.setText(str(text))
+        self.info.setVisible(bool(self.info.text()) and self.copy_box.isHidden())
+
+    def page(self):
+        return self.tabs.currentWidget()
+
+    def pane(self):
+        return self.page().active
+
+    def other(self):
+        page = self.page()
+        if page.count()==2:
+            return page.widget(1-page.indexOf(page.active))
+
+    def resizeEvent(self,event):
+        super().resizeEvent(event)
+        self.align_header()
+
+    def align_header(self):
+        if self.docked is None:
+            self.caption.setMaximumWidth(16777215)
+            return
+        # Alinhe Voltar com a margem interna do painel de arquivos.
+        aligned = self.rail.width() - 18
+        self.caption.setFixedWidth(max(76, min(aligned, self.width() - 720)))
+
+    def sync_header(self):
+        page = self.page()
+        current = page.widget(0) if page and page.count()==1 else None
+        if page and page.count() == 2:
+            # Dê respiro ao puxador central sem deslocar as vistas.
+            page.widget(0).bar.layout().setContentsMargins(0,0,5,0)
+            page.widget(1).bar.layout().setContentsMargins(5,0,0,0)
+        if self.docked is current:
+            return
+        if self.docked:
+            old = self.docked
+            old.layout().insertWidget(0,old.bar)
+            old.bar.show()
+        self.docked = current
+        self.header_slot.setVisible(current is not None)
+        if current:
+            current.bar.layout().setContentsMargins(0,0,0,0)
+            self.header_slot_layout.addWidget(current.bar)
+            current.bar.show()
+        else:
+            self.caption.setMinimumWidth(0)
+        self.align_header()
+
+    def title(self):
+        page = self.page()
+        if page:
+            self.sync_header()
+            names = [page.widget(i).path.name or "/" for i in range(page.count())]
+            self.tabs.setTabText(self.tabs.currentIndex(),"  ·  ".join(names).replace("&","&&"))
+            self.tabs.setTabToolTip(self.tabs.currentIndex(),str(page.active.path))
+            self.sync_place()
+
+    def new_tab(self,path=None):
+        page = QSplitter(Qt.Horizontal)
+        page.setChildrenCollapsible(False)
+        page.setHandleWidth(2)
+        pane = Pane(self,path or self.pane().path)
+        page.addWidget(pane)
+        page.active = pane
+        self.tabs.setCurrentIndex(self.tabs.addTab(page,"Atlas"))
+        close = tool("close", "Fechar aba", lambda: self.close_tab(self.tabs.indexOf(page)), self.light)
+        close.setFixedSize(24,24)
+        close.setIconSize(QSize(14,14))
+        bar = self.tabs.tabBar()
+        bar.setTabButton(self.tabs.indexOf(page),bar.ButtonPosition.RightSide,close)
+        pane.activate()
+        pane.stack.currentWidget().setFocus()
+
+    def close_tab(self,index):
+        if self.tabs.count()==1:
+            self.close()
+            return
+        page = self.tabs.widget(index)
+        self.tabs.removeTab(index)
+        page.deleteLater()
+
+    def split(self):
+        self.silica_preview.cancel()
+        page = self.page()
+        if other := self.other():
+            other.setParent(None)
+            other.deleteLater()
+        else:
+            pane = Pane(self,self.pane().path)
+            page.addWidget(pane)
+            page.setSizes([500,500])
+            pane.activate()
+        self.title()
+
+    def toggle_previews(self,enabled):
+        self.previews.enabled = enabled
+        self.preferences.setValue("previews",enabled)
+        self.purge_previews()
+
+    def purge_previews(self):
+        self.silica_preview.clear()
+        self.previews.clear()
+        for pane in self.findChildren(Pane):
+            pane.stack.currentWidget().viewport().update()
+
+    def options(self):
+        menu = Menu(self)
+        self.favorite_action(menu,self.pane().path)
+        menu.addAction("Detalhes    Alt+Enter",self.details)
+        menu.addAction("Nova pasta    Ctrl+Shift+N",self.mkdir)
+        menu.addAction("Cópia segura para…",self.choose_copy).setEnabled(bool(self.pane().selection()))
+        menu.addSeparator()
+        hidden = menu.addAction("Mostrar ocultos    Ctrl+H",self.hidden)
+        hidden.setCheckable(True)
+        hidden.setChecked(self.show_hidden)
+        menu.addAction("Silica Preview…",self.silica_preview.configure)
+        preview = menu.addAction("Mostrar miniaturas")
+        preview.setCheckable(True)
+        preview.setChecked(self.previews.enabled)
+        preview.triggered.connect(self.toggle_previews)
+        menu.addAction("Limpar miniaturas da memória",self.purge_previews)
+        menu.addAction("Atualizar discos    F5",self.refresh)
+        button = self.options_button
+        menu.exec(button.mapToGlobal(button.rect().bottomLeft()))
+        menu.deleteLater()
+
+    def shortcuts(self):
+        actions = {"Alt+Return":self.details,"Alt+Enter":self.details,"Ctrl+D":self.favorite_current,
+                   "Ctrl+T":self.new_tab,"Ctrl+W":lambda:self.close_tab(self.tabs.currentIndex()),
+                   "F3":self.split,"Ctrl+L":self.location,"Ctrl+H":self.hidden,
+                   "Ctrl+Shift+N":self.mkdir,"Ctrl+1":lambda:self.pane().mode(0),
+                   "Ctrl+2":lambda:self.pane().mode(1),"Alt+Up":lambda:self.pane().go(self.pane().path.parent),
+                   "Alt+Left":lambda:self.pane().step(-1),"Alt+Right":lambda:self.pane().step(1),
+                   "Ctrl+C":self.copy,"Ctrl+V":self.paste,"F2":self.rename,
+                   "Delete":self.trash,"F5":self.refresh}
+        for key,fn in actions.items():
+            QShortcut(QKeySequence(key),self,activated=fn)
+
+    def location(self):
+        self.pane().edit_path()
+
+    def filters(self):
+        flags = QDir.AllEntries|QDir.NoDotAndDotDot|QDir.System
+        return flags|QDir.Hidden if self.show_hidden else flags
+
+    def hidden(self):
+        self.show_hidden = not self.show_hidden
+        self.preferences.setValue("hidden",self.show_hidden)
+        for model in self.findChildren(Files):
+            model.setFilter(self.filters())
+
+    def refresh(self):
+        self.scan()
+        self.pane().go(self.pane().path)
+
+    def color(self,path,code):
+        key = color_key(path)
+        if code:
+            self.preferences.setValue(key,code)
+        else:
+            self.preferences.remove(key)
+        for model in self.findChildren(Files):
+            model.refresh_icon(str(path))
+        self.sync_place()
+
+    def mkdir(self):
+        name = ask(self,"Nova pasta")
+        if name:
+            try:
+                destination(self.pane().path,name).mkdir()
+            except (OSError,ValueError) as exc:
+                self.message(explain(exc))
+
+    def rename(self):
+        paths = self.pane().selection()
+        if len(paths)!=1:
+            return
+        path = paths[0]
+        name = path.name
+        while True:
+            name = ask(self,"Renomear",name)
+            if not name or name == path.name:
+                return
+            try:
+                target = destination(path.parent,name)
+                if os.path.lexists(target):
+                    raise FileExistsError
+                if path.is_file() and path.suffix.lower() != target.suffix.lower():
+                    if not Confirm(self,"Alterar extensão?",
+                                   "Alterar a extensão pode tornar o arquivo inutilizável.","Alterar").exec():
+                        return
+                publish(path,target)
+                self.relocated(path,target)
+                self.offer_undo("Item renomeado.",[(target,path,identity(target.lstat()),None)])
+                return
+            except FileExistsError:
+                if not Confirm(self,"Renomear","Este nome já está em uso.","Escolher outro nome").exec():
+                    return
+            except (OSError,ValueError) as exc:
+                self.message(explain(exc))
+                return
+
+    def relocated(self,old,new):
+        self.relocate_favorites(old,new)
+        if code := self.preferences.value(color_key(old)):
+            self.color(new,code)
+            self.color(old,None)
+
+    def offer_undo(self,text,items):
+        self.message(text)
+        self.undo_items = items
+        self.undo_button.setVisible(bool(items) and self.copy_box.isHidden())
+
+    def undo(self):
+        if self.transfer or self.operation:
+            return
+        pending = []
+        problem = ""
+        for current,original,stamp,metadata in self.undo_items:
+            try:
+                if not original.parent.is_dir():
+                    raise ValueError("O local original deste arquivo não existe mais.")
+                if os.path.lexists(original):
+                    raise ValueError("Já existe um arquivo com este nome no local original.")
+                if identity(current.lstat()) != stamp:
+                    raise ValueError("O item mudou. Confira o conteúdo antes de restaurar.")
+                publish(current,original)
+            except (OSError,ValueError) as exc:
+                pending.append((current,original,stamp,metadata))
+                problem = explain(exc)
+                continue
+            if metadata:
+                info,signature = metadata
+                try:
+                    if identity(info.lstat()) == signature:
+                        info.unlink()
+                except OSError:
+                    problem = "Item restaurado. Atualize a lixeira."
+            else:
+                self.relocated(current,original)
+        self.offer_undo(problem or "Operação desfeita.",pending)
+
+    def trash(self):
+        paths = self.pane().selection()
+        if not paths:
+            return
+        receipts = []
+        failed = done = 0
+        reason = ""
+        for path in paths:
+            item = QFile(str(path))
+            if not item.moveToTrash():
+                failed += 1
+                if item.error() == QFile.PermissionsError:
+                    reason = "Você não tem permissão para modificar este arquivo."
+                elif item.error() == QFile.ResourceError:
+                    reason = "Não há espaço suficiente no destino."
+                continue
+            done += 1
+            current = Path(item.fileName())
+            if current.parent.name != "files" or not current.is_absolute():
+                continue
+            info = current.parent.parent/"info"/(current.name+".trashinfo")
+            try:
+                receipts.append((current,path,identity(current.lstat()),(info,identity(info.lstat()))))
+            except OSError:
+                pass
+        if failed == len(paths):
+            text = reason or "Este local não oferece suporte à lixeira. Confira também as permissões do local."
+        elif failed:
+            text = f"Alguns itens não puderam ser excluídos. {done} enviado(s) à lixeira."
+        else:
+            text = f"{done} item(ns) enviado(s) à lixeira."
+        if len(receipts) < done:
+            text += " Para restaurar todos, abra a lixeira."
+        self.offer_undo(text,receipts)
+
+    def pick_destination(self, moving=False):
+        dialog = Destination(self,moving)
+        target = dialog.path if dialog.exec() == QDialog.Accepted else None
+        dialog.deleteLater()
+        return target
+
+    def move(self):
+        paths = self.pane().selection()
+        if paths and (target := self.pick_destination(True)):
+            self.move_to(paths,target)
+
+    def move_to(self,paths,target):
+        if self.transfer or self.operation:
+            self.message("Aguarde o término da operação atual.")
+            return
+        decisions = Decisions(lambda *args: conflict(self,*args))
+        completed = []
+        def moved(old,new):
+            self.relocated(old,new)
+            completed.append((old,new))
+        try:
+            # Só um movimento simples permite desfazer sem reconstruir uma mesclagem.
+            reversible = len(paths)==1 and not os.path.lexists(Path(target)/paths[0].name)
+            move_items(paths,Path(target),decisions,publish,moved)
+            receipts = []
+            if reversible and len(completed)==1:
+                old,new = completed[0]
+                receipts.append((new,old,identity(new.lstat()),None))
+            self.offer_undo(f"{len(completed)} item(ns) movido(s). {decisions.skipped} ignorado(s).",receipts)
+        except InvalidMove as exc:
+            notice = Confirm(self,"Mover pasta",str(exc),"Fechar")
+            notice.layout().itemAt(2).layout().itemAt(1).widget().hide()
+            notice.setAttribute(Qt.WA_DeleteOnClose)
+            notice.open()
+        except Cancelled:
+            self.message(f"Movimentação cancelada. {len(completed)} item(ns) movido(s).")
+        except (OSError,ValueError) as exc:
+            self.message(explain(exc) + (f" {len(completed)} item(ns) já movido(s)." if completed else ""))
+
+    def copy(self):
+        paths = self.pane().selection()
+        if paths:
+            data = QMimeData()
+            data.setUrls([QUrl.fromLocalFile(str(p)) for p in paths])
+            QApplication.clipboard().setMimeData(data)
+            self.message(f"{len(paths)} item(ns) para copiar. Escolha o destino e use Ctrl+V.")
+
+    def can_paste(self):
+        data = QApplication.clipboard().mimeData()
+        return bool(data and data.hasUrls() and all(url.isLocalFile() and not url.host() for url in data.urls()))
+
+    def paste(self):
+        if self.can_paste():
+            self.start_copy([Path(u.toLocalFile()) for u in QApplication.clipboard().mimeData().urls()], self.pane().path)
+
+    def choose_copy(self):
+        paths = self.pane().selection()
+        target = self.pick_destination()
+        if target:
+            self.start_copy(paths,Path(target))
+
+    def start_copy(self,paths,target):
+        if self.operation:
+            self.message("Aguarde o disco ficar pronto.")
+            return
+        if self.transfer:
+            self.message("Há uma cópia em andamento.")
+            return
+        if not paths:
+            return
+        self.progress.setRange(0,0)
+        self.phase.setText("Preparando a cópia segura…")
+        self.copy_box.show()
+        self.progress.show()
+        self.cancel.show()
+        self.message("")
+        self.info.hide()
+        self.transfer = Copy(paths,target,self)
+        self.transfer.event.connect(self.copy_status)
+        self.transfer.finished.connect(self.end_copy)
+        self.transfer.start()
+
+    def copy_status(self,key,value):
+        if key=="conflict":
+            kind,source,target,ready,result = value
+            try:
+                if self.transfer and not self.transfer.stop.is_set():
+                    result.append(conflict(self,kind,source,target))
+            finally:
+                ready.set()
+        elif key=="progress":
+            self.progress.setRange(0,100)
+            self.progress.setValue(int(value))
+        elif key=="detail":
+            if self.transfer and self.transfer.stop.is_set():
+                return
+            stage,index,count,done,total = value
+            percent = min(99,int(done*100/max(total,1)))
+            self.phase.setText(f"{stage}   ·   {index} de {count}   ·   {size_text(total//2)} no total   ·   {percent}%")
+        else:
+            self.message(value)
+
+    def stop_copy(self):
+        if self.transfer:
+            self.transfer.stop.set()
+            self.phase.setText("Cancelando…")
+
+    def end_copy(self):
+        self.transfer.deleteLater()
+        self.transfer = None
+        self.copy_box.hide()
+        self.info.setVisible(bool(self.info.text()))
+        self.progress.hide()
+        self.cancel.hide()
+        if self.timer.isActive():
+            self.scan()
+
+    def details(self):
+        try:
+            dialog = DetailsDialog(self,self.pane().selection() or [self.pane().path])
+            dialog.setAttribute(Qt.WA_DeleteOnClose)
+            dialog.open()
+        except (OSError,ValueError) as exc:
+            self.message(explain(exc))
+
+    def places(self):
+        for view in (self.sidebar,self.disks):
+            for i in range(view.count()):
+                yield view.item(i)
+
+    def favorite_action(self,menu,path):
+        if str(path) not in self.standard:
+            title = "Remover dos favoritos" if str(path) in self.favorites else "Adicionar aos favoritos"
+            menu.addAction(title,lambda:self.toggle_favorite(path))
+
+    def favorite_current(self):
+        paths = self.pane().selection()
+        path = paths[0] if len(paths)==1 and paths[0].is_dir() else self.pane().path
+        self.toggle_favorite(path)
+
+    def relocate_favorites(self,old,new):
+        updated = [str(new / Path(p).relative_to(old)) if Path(p).is_relative_to(old) else p for p in self.favorites]
+        if updated != self.favorites:
+            self.favorites = list(dict.fromkeys(updated))
+            self.preferences.setValue("favorites",self.favorites)
+            self.build_side()
+
+    def toggle_favorite(self,path):
+        key = str(path)
+        if key in self.standard:
+            self.message("Esta pasta já está nos favoritos padrão.")
+            return
+        adding = key not in self.favorites
+        if adding:
+            self.favorites.append(key)
+        else:
+            self.favorites.remove(key)
+        self.preferences.setValue("favorites",self.favorites)
+        self.build_side()
+        if adding:
+            self.sidebar.scrollToBottom()
+        self.message("Pasta adicionada aos favoritos." if adding else "Atalho removido dos favoritos.")
+
+    def favorite_menu(self,pos):
+        item = self.sidebar.itemAt(pos)
+        path = item.data(Qt.UserRole) if item else None
+        if path in self.favorites:
+            menu = Menu(self)
+            self.favorite_action(menu,Path(path))
+            menu.exec(self.sidebar.viewport().mapToGlobal(pos))
+            menu.deleteLater()
+
+    def build_side(self):
+        self.sidebar.clear()
+        def add(text,key,value,hint):
+            item = QListWidgetItem(symbol(key,self.light),text)
+            item.setData(Qt.UserRole,value)
+            item.setToolTip(hint)
+            self.sidebar.addItem(item)
+        seen = set()
+        for name,key,loc in (("Início","home","Home"),("Área de trabalho","desktop","Desktop"),
+                             ("Documentos","file","Documents"),("Downloads","download","Download"),
+                             ("Imagens","photo","Pictures"),("Músicas","music","Music"),
+                             ("Vídeos","video","Movies")):
+            path = QStandardPaths.writableLocation(getattr(QStandardPaths,loc+"Location"))
+            if path and path not in seen and Path(path).is_dir():
+                add(name,key,path,path)
+                seen.add(path)
+        self.standard = seen
+        add("Lixeira","trash",None,"Ver e restaurar itens excluídos")
+        self.sidebar.item(self.sidebar.count()-1).setData(Qt.UserRole+1,"trash")
+        for path in self.favorites:
+            if path not in seen:
+                add(Path(path).name or "/", "folder", path, path)
+        self.build_disks()
+
+    def build_disks(self):
+        scroll = self.disks.verticalScrollBar().value()
+        self.disks.clear()
+        root = next((d for d in self.disk_data if d["mountpoint"]=="/"),None)
+        entries = [root or {"mountpoint":"/","fstype":"","size":"","name":"Sistema"}]
+        entries.extend(d for d in self.disk_data if d["mountpoint"]!="/")
+        for d in entries:
+            point = d["mountpoint"]
+            name = "Sistema" if point=="/" else d.get("label") or d["name"]
+            if name.startswith("luks-"):
+                name = "Volume"
+            locked = d["fstype"]=="crypto_LUKS"
+            icon = symbol("lock" if locked else "disk",self.light)
+            item = QListWidgetItem()
+            item.setData(Qt.AccessibleTextRole,name)
+            item.setData(Qt.UserRole+2,name)
+            item.setData(Qt.UserRole+3,icon)
+            item.setData(Qt.UserRole,d)
+            item.setSizeHint(QSize(194,59))
+            item.setToolTip(point or ("Desbloquear e montar" if locked else "Montar"))
+            self.disks.addItem(item)
+            box = QWidget()
+            box.setAttribute(Qt.WA_TransparentForMouseEvents)
+            layout = QVBoxLayout(box)
+            layout.setContentsMargins(9,4,12,5)
+            layout.setSpacing(2)
+            head = QHBoxLayout()
+            mark = QLabel()
+            mark.setPixmap(icon.pixmap(17,17))
+            head.addWidget(mark)
+            title = QLabel()
+            title.setTextFormat(Qt.PlainText)
+            title.setText(title.fontMetrics().elidedText(name,Qt.ElideRight,157))
+            head.addWidget(title,1)
+            layout.addLayout(head)
+            total = d.get("capacity",0)
+            if total:
+                available = d["available"]
+                text = f"{size_text(available)} livres de {size_text(total)}"
+                bar = QProgressBar()
+                bar.setObjectName("space")
+                bar.setTextVisible(False)
+                bar.setFixedHeight(4)
+                bar.setValue(max(0,min(100,round(100*(total-available)/total))))
+                layout.addWidget(bar)
+                item.setToolTip(f"{name} · {point}\n{text}")
+            else:
+                text = " · ".join(filter(None,(d["size"],"Bloqueado" if locked else "Não montado" if not point else "Montado")))
+            metric = label(text,"diskSpace")
+            layout.addWidget(metric)
+            self.disks.setItemWidget(item,box)
+        self.disks.verticalScrollBar().setValue(scroll)
+        self.sync_place()
+
+    def scan(self):
+        if self.scanner.state()==QProcess.NotRunning:
+            self.scanner.start("/usr/bin/python3",["-I",str(ROOT/"disks.py"),"list"])
+
+    def scanned(self,code,status):
+        try:
+            data = json.loads(bytes(self.scanner.readAllStandardOutput()))
+            if data != self.disk_data:
+                self.disk_data = data
+                self.build_disks()
+        except (ValueError,KeyError):
+            self.message("Não foi possível atualizar os volumes.")
+
+    def eventFilter(self, obj, event):
+        if obj in (self.sidebar,self.disks) and event.type() == QEvent.KeyPress and event.key() in (Qt.Key_Enter, Qt.Key_Return):
+            if obj.currentItem():
+                self.visit(obj.currentItem())
+            return True
+        return super().eventFilter(obj,event)
+
+    def visit(self,item):
+        if item.data(Qt.UserRole+1)=="trash":
+            dialog = Trash(self)
+            dialog.finished.connect(self.sync_place)
+            dialog.setAttribute(Qt.WA_DeleteOnClose)
+            dialog.open()
+            return
+        value = item.data(Qt.UserRole)
+        if isinstance(value,str):
+            self.pane().go(Path(value))
+        elif value:
+            if value["mountpoint"]:
+                self.pane().go(Path(value["mountpoint"]))
+            elif self.operation is None:
+                self.disk_action(value,"unlock" if value["fstype"]=="crypto_LUKS" else "mount")
+
+    def disk_menu(self,pos):
+        item = self.disks.itemAt(pos)
+        data = item.data(Qt.UserRole) if item else None
+        if not isinstance(data,dict) or (data["mountpoint"] and protected(data["mountpoint"])):
+            return
+        menu = Menu(self)
+        if data["mountpoint"]:
+            menu.addAction("Desmontar",lambda:self.disk_action(data,"unmount"))
+        if data.get("encrypted"):
+            title = "Desmontar e bloquear" if data["mountpoint"] else "Bloquear volume"
+            menu.addAction(title,lambda:self.disk_action(data,"lock"))
+        if data.get("power"):
+            menu.addAction("Remover com segurança…",lambda:self.disk_action(data,"poweroff"))
+        if not menu.isEmpty():
+            menu.exec(self.disks.viewport().mapToGlobal(pos))
+        menu.deleteLater()
+
+    def disk_action(self,dev,action):
+        if self.operation or self.transfer:
+            self.message("Aguarde a operação atual.")
+            return
+        secret = ""
+        if action=="unlock":
+            secret = ask(self,"Desbloquear "+dev["name"],secret=True)
+            if not secret:
+                return
+        if action=="poweroff":
+            name = dev["name"]
+            count = len(dev.get("points",[]))
+            prompt = (f"O disco inteiro de {name} será desligado. "
+                      f"Pontos de montagem afetados: {count}. "
+                      "Os volumes criptografados serão bloqueados.")
+            if not Confirm(self,"Remover disco com segurança?",prompt,"Remover").exec():
+                return
+        self.disk_task = (action,dev)
+        self.message("Aguarde a confirmação antes de desconectar." if action=="poweroff" else "Preparando volume…")
+        proc = self.operation = QProcess(self)
+        proc.finished.connect(self.disk_done)
+        proc.errorOccurred.connect(lambda err:self.disk_done(1) if err==QProcess.FailedToStart else None)
+        proc.start("/usr/bin/python3",["-I",str(ROOT/"disks.py"),action,dev["path"],dev["maj:min"],dev["uuid"] or "",dev.get("drive","")])
+        if secret:
+            proc.write(secret.encode())
+        proc.closeWriteChannel()
+
+    def disk_done(self,code,*args):
+        proc = self.operation
+        self.operation = None
+        target = bytes(proc.readAllStandardOutput()).decode(errors="replace").strip()
+        error = bytes(proc.readAllStandardError()).decode(errors="replace").strip()
+        proc.deleteLater()
+        action,dev = self.disk_task
+        if code or (args and args[0]!=QProcess.NormalExit):
+            prefix = "Não desconecte o disco. " if action=="poweroff" else ""
+            self.message(prefix+disk_error(error,action))
+        elif target:
+            self.message("Volume montado.")
+            self.pane().go(Path(target))
+        else:
+            self.purge_previews()
+            points = dev.get("points",[]) if action=="poweroff" else [dev["mountpoint"]]
+            for pane in self.findChildren(Pane):
+                if any(mp and pane.path.is_relative_to(mp) for mp in points):
+                    pane.go(Path.home())
+            if action=="poweroff":
+                text = f"O dispositivo pode ser removido com segurança. {dev['name']}"
+                self.message(text)
+                notice = Confirm(self,"Remoção segura concluída",text,"Entendi")
+                for button in notice.findChildren(Button):
+                    if button != notice.confirm:
+                        button.hide()
+                notice.confirm.setDefault(True)
+                notice.setAttribute(Qt.WA_DeleteOnClose)
+                notice.open()
+            elif action=="lock":
+                self.message("Volume bloqueado.")
+            else:
+                self.message("Volume desmontado. Use Remover com segurança antes de desconectar." if dev.get("power") else "Volume desmontado.")
+        self.scan()
+
+    def closeEvent(self,event):
+        if self.transfer or self.operation:
+            self.message("Aguarde a operação ou cancele a cópia antes de fechar.")
+            event.ignore()
+            return
+        if self.scanner.state()!=QProcess.NotRunning:
+            self.scanner.kill()
+            self.scanner.waitForFinished(500)
+        self.previews.clear()
+        self.silica_preview.clear()
+        self.silica_preview.pool.waitForDone()
+        self.previews.pool.waitForDone()
+        super().closeEvent(event)
+
+
+if __name__=="__main__":
+    app = application()
+    app.setApplicationName("Atlas")
+    app.setDesktopFileName("atlas")
+    app.setWindowIcon(QIcon(str(ROOT/"atlas.svg")))
+    path = Path(sys.argv[1]).expanduser() if len(sys.argv)>1 else Path.home()
+    window = Atlas(path)
+    window.show()
+    sys.exit(app.exec())

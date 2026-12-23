@@ -1,0 +1,604 @@
+import os
+import tempfile
+import unittest
+import threading
+import time
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+from PySide6.QtTest import QTest
+from PySide6.QtGui import QImage
+from PySide6.QtCore import Qt, QSettings
+from atlas import Atlas, application, COLORS, destination
+from transfer import copy_job
+from disks import volumes, operate, SERVICE
+
+
+class Tests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        os.environ["XDG_CONFIG_HOME"] = cls.tmp.name
+        os.environ["XDG_DATA_HOME"] = cls.tmp.name
+        cls.app = application()
+        cls.app.setQuitOnLastWindowClosed(False)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.dest = self.root/"destino"
+        self.dest.mkdir()
+        self.src = self.root/"dados"
+        self.src.mkdir()
+        self.file = self.src/"nota.txt"
+        self.file.write_text("Atlas")
+        QSettings("Silica","Atlas").clear()
+
+    def wait(self,check):
+        start=time.monotonic()
+        while time.monotonic()-start<5:
+            QTest.qWait(30)
+            if check():
+                return
+        self.fail("Tempo limite excedido")
+
+    def window(self):
+        w=Atlas(self.root,False)
+        w.show()
+        self.addCleanup(w.close)
+        self.wait(lambda:w.pane().model.rowCount(w.pane().stack.currentWidget().rootIndex())==2)
+        return w
+
+    def test_file_icons(self):
+        from artwork import family, trash_icon, EXTENSIONS
+        from silica4 import file_icon
+        from silica4.fileicons import FACES
+        self.assertFalse(set(EXTENSIONS.values()) - FACES.keys())
+        for name, key in (("backup.tar.GZ","archive"), ("Foto.png","photo"),
+                          ("notas.md","markdown"), ("a.py","code"), ("a.ts","code"),
+                          ("x.xlsx","sheet"), ("README","text"), ("a.zzzzzz","file")):
+            self.assertEqual(family(name),key)
+        self.assertEqual(trash_icon("application/pdf",True).cacheKey(), file_icon("pdf").cacheKey())
+        self.assertEqual(family("link.zip","link"),"link")
+        w = self.window()
+        model = w.pane().model
+        path = self.root/"foto.png"
+        image = QImage(120,60,QImage.Format_RGB32)
+        image.fill(Qt.red)
+        image.save(str(path))
+        idx = model.index(str(path))
+        def icon():
+            return model.data(idx, Qt.DecorationRole)
+        w.toggle_previews(False)
+        self.assertEqual(icon().cacheKey(),file_icon("photo").cacheKey())
+        w.toggle_previews(True)
+        self.wait(lambda: icon().cacheKey()!=file_icon("photo").cacheKey())
+        preview = icon().pixmap(104,86).toImage()
+        self.assertEqual(preview.pixelColor(preview.rect().center()).name(),"#ff0000")
+        w.toggle_previews(False)
+        self.assertEqual(icon().cacheKey(),file_icon("photo").cacheKey())
+
+    def test_dark_palette(self):
+        from silica4 import Dark, file_icon
+        from artwork import trash_icon
+        w = self.window()
+        pane = w.pane()
+        pane.go(self.src)
+        idx = pane.model.index(str(self.file))
+        for light in (True, False, True):
+            w.set_light(light)
+            self.app.processEvents()
+            doc = file_icon("text","txt",light=light)
+            self.assertEqual(idx.data(Qt.DecorationRole).cacheKey(),doc.cacheKey())
+            self.assertEqual(trash_icon("text/plain",light,"nota.txt").cacheKey(),doc.cacheKey())
+            if not light:
+                w.set_dense(True)
+                shot = w.grab().toImage()
+                scale = shot.devicePixelRatio()
+                for x in (145,w.width()-400):
+                    y = w.titlebar.geometry().center().y()
+                    color = shot.pixelColor(round(x*scale),round(y*scale))
+                    self.assertEqual(color.name().upper(),Dark.frame)
+
+    def test_navigation_and_drag_feedback(self):
+        w = self.window()
+        pane = w.pane()
+        view = pane.stack.currentWidget()
+        self.assertTrue(pane.go(self.src))
+        self.assertTrue(view.viewport().graphicsEffect().isEnabled())
+        pane.step(-1)
+        self.assertEqual(pane.path,self.root)
+        self.assertEqual(view.viewport()._reveal.duration(), 110)
+        self.wait(lambda: not view.viewport().graphicsEffect().isEnabled())
+        self.assertFalse(view.viewport().graphicsEffect().isEnabled())
+        view.setCurrentIndex(pane.model.index(str(self.src)))
+        with patch("widgets.QDrag") as drag:
+            view.startDrag(Qt.CopyAction)
+            ghost = drag.return_value.setPixmap.call_args.args[0].toImage()
+            self.assertTrue(170 < ghost.pixelColor(ghost.rect().center()).alpha() < 195)
+            drag.return_value.exec.assert_called_once_with(Qt.CopyAction|Qt.MoveAction, Qt.CopyAction)
+
+    def test_compact_frame(self):
+        w = self.window()
+        for change in (w.showNormal, w.showMaximized, w.showNormal):
+            change()
+            self.app.processEvents()
+            shadow = 0 if w.isMaximized() else 18
+            self.assertLessEqual(w.height() - shadow - w.workspace.geometry().bottom() - 1, 7)
+            self.assertFalse(w.info.isVisible())
+            height = w.tabs.height()
+            w.message("Concluído")
+            self.app.processEvents()
+            self.assertTrue(w.info.isVisible())
+            w.message("")
+            self.app.processEvents()
+            self.assertEqual(w.tabs.height(), height)
+
+    def test_compact_split_location(self):
+        w = self.window()
+        w.resize(730,490)
+        w.split()
+        QTest.qWait(50)
+        pane = w.pane()
+        pane.edit_path()
+        self.assertGreaterEqual(pane.location_box.width(), 90)
+        self.assertTrue(pane.address.isVisible())
+        w.resize(1400,740)
+        QTest.qWait(50)
+        self.assertEqual(pane.toolbar.indexOf(pane.location_box), 1)
+        self.assertEqual(pane.address.text(), str(self.root))
+
+    def test_integrated_header(self):
+        w = self.window()
+        left = w.pane()
+        self.assertTrue(w.titlebar.isAncestorOf(left.bar))
+        self.assertLessEqual(w.titlebar.height(),36)
+        self.assertLess(left.place_name.width(),left.location_box.width())
+        QTest.keyClick(w,Qt.Key_L,Qt.ControlModifier)
+        self.assertTrue(left.address.hasFocus())
+        QTest.keyClick(left.address,Qt.Key_Escape)
+        w.resize(730,490)
+        QTest.qWait(30)
+        self.assertGreaterEqual(left.location_box.width(),90)
+        self.assertLessEqual(w.titlebar.height(),36)
+        QTest.keyClick(w,Qt.Key_F3)
+        right = w.pane()
+        self.assertIsNot(right,left)
+        self.assertTrue(left.isAncestorOf(left.bar))
+        self.assertTrue(right.isAncestorOf(right.bar))
+        right.go(self.dest)
+        left.go(self.src)
+        left.prev.click()
+        self.assertEqual(left.path,self.root)
+        self.assertEqual(right.path,self.dest)
+        w.new_tab(self.src)
+        single = w.pane()
+        self.assertTrue(w.titlebar.isAncestorOf(single.bar))
+        w.tabs.setCurrentIndex(0)
+        self.assertFalse(single.bar.isVisible())
+        w.split()
+        self.assertTrue(w.titlebar.isAncestorOf(left.bar))
+        w.tabs.setCurrentIndex(1)
+        self.assertTrue(w.titlebar.isAncestorOf(single.bar))
+        w.close_tab(1)
+        self.assertTrue(w.titlebar.isAncestorOf(left.bar))
+
+    def test_list_stripes(self):
+        w = self.window()
+        pane = w.pane()
+        pane.mode(1)
+        view = pane.stack.currentWidget()
+        for light in (True,False):
+            w.set_light(light)
+            view.clearSelection()
+            self.app.processEvents()
+            first = pane.model.index(0,0,view.rootIndex())
+            second = pane.model.index(1,0,view.rootIndex())
+            def sample(index):
+                shot = w.grab().toImage()
+                pos = view.visualRect(index).center()
+                pos.setX(view.viewport().width()-25)
+                point = view.viewport().mapTo(w,pos)
+                scale = shot.devicePixelRatio()
+                return shot.pixelColor(round(point.x()*scale),round(point.y()*scale))
+            stripe, plain = sample(first), sample(second)
+            contrast = stripe.lightness() - plain.lightness()
+            self.assertGreater(-contrast if light else contrast, 5)
+            view.setCurrentIndex(first)
+            self.assertNotEqual(sample(first),stripe)
+            view.clearSelection()
+            self.assertEqual(sample(first),stripe)
+
+    def test_shared_grid_and_header(self):
+        from silica4 import GridDelegate
+        w = self.window()
+        pane = w.pane()
+        grid = pane.stack.widget(0)
+        self.assertIsInstance(grid.itemDelegate(), GridDelegate)
+        self.assertEqual(grid.gridSize(), GridDelegate.SIZE)
+        self.assertEqual(pane.status.indent(), GridDelegate.INSET)
+        self.assertEqual(pane.place_name.font().pixelSize(),16)
+        self.assertEqual(pane.place_name.font().weight(),600)
+        self.assertEqual(w.theme_button.size(),pane.prev.size())
+        self.assertIs(w.theme_button.parentWidget(),w.density.parentWidget())
+        pane.mode(1)
+        self.assertEqual(pane.status.indent(),6)
+        pane.mode(0)
+        self.assertEqual(pane.status.indent(),GridDelegate.INSET)
+
+    def test_long_header_path(self):
+        w = self.window()
+        long_path = self.root/("Exemplo & " * 15)
+        long_path.mkdir()
+        w.resize(730,490)
+        pane = w.pane()
+        pane.go(long_path)
+        QTest.qWait(30)
+        self.assertIn("…",pane.place_name.text())
+        self.assertIn(str(long_path),pane.place_name.toolTip())
+        pane.place_name.click()
+        self.assertTrue(pane.address.isVisible())
+        self.assertEqual(pane.address.text(),str(long_path))
+
+    def test_split_tabs(self):
+        w=self.window()
+        left=w.pane()
+        w.split()
+        right=w.pane()
+        self.assertIsNot(left,right)
+        right.go(self.dest)
+        left.go(self.src)
+        left.step(-1)
+        self.assertEqual(left.path,self.root)
+        self.assertEqual(right.path,self.dest)
+        w.new_tab(self.src)
+        self.assertEqual(w.tabs.count(),2)
+        w.close_tab(1)
+        w.split()
+        self.assertEqual(w.page().count(),1)
+        w.set_light(False)
+        w.pane().mode(1)
+        self.assertFalse(w.grab().isNull())
+
+    def test_copy_selection(self):
+        w=self.window()
+        left=w.pane()
+        left.go(self.src)
+        w.split()
+        right=w.pane()
+        right.go(self.dest)
+        left.activate()
+        self.wait(lambda:left.model.index(str(self.file)).isValid())
+        left.stack.currentWidget().setCurrentIndex(left.model.index(str(self.file)))
+        self.assertEqual(left.selection(),[self.file])
+        w.copy()
+        right.activate()
+        w.paste()
+        self.wait(lambda:w.transfer is None)
+        self.assertEqual((self.dest/self.file.name).read_bytes(),self.file.read_bytes())
+        self.wait(lambda:right.model.rowCount(right.stack.currentWidget().rootIndex())==1)
+        self.app.clipboard().clear()
+
+    def test_edit_and_trash(self):
+        w = self.window()
+        with patch("atlas.ask",return_value="Pasta"):
+            w.mkdir()
+        path = self.root/"Pasta"
+        self.assertTrue(path.is_dir())
+        pane = w.pane()
+        pane.mode(1)
+        self.wait(lambda:pane.model.index(str(path)).isValid())
+        pane.stack.currentWidget().setCurrentIndex(pane.model.index(str(path)))
+        self.assertEqual(pane.selection(), [path])
+        with patch("atlas.ask",return_value="Nova"):
+            w.rename()
+        path=self.root/"Nova"
+        self.wait(lambda:pane.model.index(str(path)).isValid())
+        pane.stack.currentWidget().setCurrentIndex(pane.model.index(str(path)))
+        with patch("atlas.Confirm") as dialog:
+            dialog.return_value.exec.return_value=True
+            w.trash()
+        self.assertFalse(path.exists())
+
+    def test_undo_trash_and_collision(self):
+        w=self.window()
+        pane=w.pane()
+        pane.stack.currentWidget().setCurrentIndex(pane.model.index(str(self.src)))
+        w.trash()
+        self.assertTrue(w.undo_button.isVisible())
+        self.src.mkdir()
+        w.undo()
+        self.assertTrue(w.undo_button.isVisible())
+        self.src.rmdir()
+        w.undo_button.click()
+        self.assertEqual(self.file.read_text(),"Atlas")
+
+    def test_copy_decision(self):
+        w=self.window()
+        old=self.dest/self.file.name
+        old.write_text("antigo")
+        with patch("atlas.conflict",return_value=("replace",False)) as ask:
+            w.start_copy([self.file],self.dest)
+            self.wait(lambda:w.transfer is None)
+            self.assertEqual(ask.call_args.args[1],"file")
+        self.assertEqual(old.read_text(),"Atlas")
+
+    def test_extension_and_exec(self):
+        w=self.window()
+        pane=w.pane()
+        pane.go(self.src)
+        idx=pane.model.index(str(self.file))
+        pane.stack.currentWidget().setCurrentIndex(idx)
+        self.file.chmod(0o700)
+        with patch("atlas.Confirm.exec",return_value=0), patch("atlas.ask",return_value="nota.sh"), patch("atlas.QDesktopServices.openUrl") as launch:
+            w.rename()
+            pane.open_index(idx)
+            launch.assert_not_called()
+        self.assertTrue(self.file.exists())
+
+    def test_undo_move_and_rename(self):
+        w=self.window()
+        w.move_to([self.file],self.dest)
+        w.undo()
+        self.assertEqual(self.file.read_text(),"Atlas")
+        pane=w.pane()
+        pane.stack.currentWidget().setCurrentIndex(pane.model.index(str(self.src)))
+        with patch("atlas.ask",side_effect=["destino","novo"]),patch("atlas.Confirm.exec",return_value=1):
+            w.rename()
+        self.assertTrue((self.root/"novo").is_dir())
+        w.undo()
+        self.assertTrue(self.src.is_dir())
+
+    def test_conflict_dialog(self):
+        from decisions import conflict
+        from PySide6.QtCore import QTimer
+        from silica4 import Button
+        w = self.window()
+        def choose():
+            dialog = self.app.activeModalWidget()
+            buttons = {b.text(): b for b in dialog.findChildren(Button)}
+            buttons["Aplicar a todos os conflitos deste tipo"].click()
+            buttons["Manter ambas"].click()
+        QTimer.singleShot(20, choose)
+        self.assertEqual(conflict(w,"folder",self.src,self.dest),("both",True))
+
+    def test_trash_sidebar(self):
+        w = self.window()
+        item = w.sidebar.findItems("Lixeira",Qt.MatchExactly)[0]
+        with patch("atlas.Trash") as dialog:
+            w.visit(item)
+            dialog.return_value.open.assert_called_once()
+        from widgets import Destination
+        picker = Destination(w)
+        self.assertFalse(picker.places.findItems("Lixeira",Qt.MatchExactly))
+        picker.close()
+
+    def test_compact_location(self):
+        w = self.window()
+        self.assertFalse(w.tabs.tabBar().isVisible())
+        w.location()
+        self.assertTrue(w.pane().address.isVisible())
+        w.pane().address.setText(str(self.src))
+        QTest.keyClick(w.pane().address,Qt.Key_Return)
+        self.assertEqual(w.pane().path,self.src)
+        self.assertTrue(w.pane().place_name.isVisible())
+        w.new_tab()
+        self.assertTrue(w.tabs.tabBar().isVisible())
+
+    def test_trash_confirmation(self):
+        from trash_view import Trash, QTreeWidgetItem, trash_icon
+        w = self.window()
+        with patch.object(Trash,"reload"):
+            dialog=Trash(w)
+        for name,kind in (("Foto.png","image/png"),("Livros","folder")):
+            item=QTreeWidgetItem([name,"/tmp",""])
+            item.setData(0,Qt.UserRole,{"name":name,"uri":"trash:///"+name})
+            item.setIcon(0,trash_icon(kind,True))
+            self.assertFalse(item.icon(0).isNull())
+            dialog.listing.addTopLevelItem(item)
+        dialog.listing.setCurrentItem(dialog.listing.topLevelItem(0))
+        dialog.search.setText("Foto")
+        with patch("trash_view.Confirm.exec",return_value=0), patch.object(dialog,"run") as run:
+            dialog.remove.click()
+            dialog.empty.click()
+            run.assert_not_called()
+        with patch("trash_view.Confirm.exec",return_value=1), patch.object(dialog,"run"), patch.object(dialog,"process") as proc:
+            import json
+            dialog.remove.click()
+            self.assertEqual(len(json.loads(proc.write.call_args.args[0])),1)
+            dialog.empty.click()
+            self.assertEqual(len(json.loads(proc.write.call_args.args[0])),2)
+        dialog.close()
+
+    def test_icons(self):
+        image=QImage(100,80,QImage.Format_RGB32)
+        image.fill(Qt.red)
+        image.save(str(self.src/"foto.png"))
+        w=self.window()
+        w.color(self.src,COLORS["Mel"])
+        model=w.pane().model
+        self.assertEqual(model.index(str(self.src)).data(Qt.DecorationRole).cacheKey(),model.colors[COLORS["Mel"]].cacheKey())
+        w.pane().go(self.src)
+        self.wait(lambda:bool(model.cache))
+        self.assertTrue(next(iter(model.cache.values())))
+
+    def job(self,stop=False):
+        events=[]
+        cancel=threading.Event()
+        if stop:
+            cancel.set()
+        copy_job([self.src],self.dest,cancel,lambda *args:events.append(args))
+        return events[-1][0]
+
+    def test_verified_copy(self):
+        self.assertEqual(self.job(),"success")
+        self.assertEqual(self.job(),"success")
+        self.file.write_text("outro")
+        self.assertEqual(self.job(),"error")
+        self.assertEqual((self.dest/"dados/nota.txt").read_text(),"Atlas")
+
+    def test_cancel_link_and_invalid_name(self):
+        self.assertEqual(self.job(True),"cancelled")
+        (self.src/"link").symlink_to(self.file)
+        self.assertEqual(self.job(),"error")
+        self.assertFalse(any(self.dest.iterdir()))
+        with self.assertRaises(ValueError):
+            destination(self.root,"../escape")
+
+    def test_destination_dialog_and_move(self):
+        from widgets import Destination
+        w=self.window()
+        left=w.pane()
+        w.split()
+        w.pane().go(self.dest)
+        left.activate()
+        dialog=Destination(w,True)
+        dialog.show()
+        self.assertEqual(dialog.path,self.dest)
+        dialog.go(self.root)
+        self.wait(lambda:dialog.model.index(str(self.dest)).isValid())
+        dialog.folders.setCurrentIndex(dialog.model.index(str(self.dest)))
+        self.assertEqual(dialog.location.text(),str(self.dest))
+        dialog.accept()
+        self.assertEqual(dialog.path,self.dest)
+        w.move_to([self.file],self.dest)
+        self.assertEqual((self.dest/self.file.name).read_text(),"Atlas")
+        self.assertFalse(self.file.exists())
+
+    def test_panel_drop(self):
+        from PySide6.QtCore import QMimeData,QUrl,QPoint,QPointF
+        from PySide6.QtGui import QDropEvent,QDragEnterEvent
+        w=self.window()
+        left=w.pane()
+        left.go(self.src)
+        w.split()
+        right=w.pane()
+        right.go(self.dest)
+        right.mode(1)
+        left.activate()
+        grid=left.stack.currentWidget()
+        self.wait(lambda:grid.model().index(str(self.file)).isValid())
+        index=grid.model().index(str(self.file))
+        self.assertTrue(grid.model().flags(index)&Qt.ItemIsDragEnabled)
+        self.assertTrue(grid.dragEnabled())
+        self.wait(lambda:grid.visualRect(index).width()>0)
+        pos=grid.visualRect(index).center()
+        with patch("widgets.QDrag") as drag:
+            QTest.mousePress(grid.viewport(),Qt.LeftButton,Qt.NoModifier,pos)
+            QTest.mouseMove(grid.viewport(),pos+QPoint(30,0),20)
+            QTest.mouseMove(grid.viewport(),pos+QPoint(45,0),20)
+            QTest.mouseRelease(grid.viewport(),Qt.LeftButton,Qt.NoModifier,pos+QPoint(45,0))
+            drag.return_value.exec.assert_called_once()
+        view=right.stack.currentWidget()
+        self.assertTrue(view.viewport().acceptDrops())
+        mime=QMimeData()
+        mime.setUrls([QUrl.fromLocalFile(str(self.file))])
+        for event in (QDragEnterEvent(QPoint(12,12),Qt.CopyAction,mime,Qt.LeftButton,Qt.NoModifier),
+                      QDropEvent(QPointF(12,12),Qt.CopyAction,mime,Qt.LeftButton,Qt.NoModifier)):
+            self.app.sendEvent(view.viewport(),event)
+            self.assertTrue(event.isAccepted())
+        self.wait(lambda:w.transfer is None)
+        self.assertEqual((self.dest/self.file.name).read_bytes(),self.file.read_bytes())
+        self.assertTrue(self.file.exists())
+
+    def test_video(self):
+        import shutil,subprocess
+        if not all(shutil.which(cmd) for cmd in ("ffmpegthumbnailer","gst-launch-1.0")):
+            self.skipTest("Ferramentas de vídeo indisponíveis")
+        path=self.src/"Vídeo.avi"
+        subprocess.run(["gst-launch-1.0","-q","videotestsrc","num-buffers=10","!","videoconvert","!",
+                        "jpegenc","!","avimux","!","filesink","location="+str(path)],check=True,timeout=10)
+        w=self.window()
+        w.pane().go(self.src)
+        self.wait(lambda:bool(w.pane().model.cache))
+        icon=next(iter(w.pane().model.cache.values()))
+        self.assertTrue(icon and not icon.isNull())
+
+    def test_external_disk(self):
+        from disks import DRIVE,BLOCK,ENC,FS,detach
+        disk={
+            "/usb":{DRIVE:{"ConnectionBus":"usb","CanPowerOff":True}},
+            "/one":{BLOCK:{"Drive":"/usb"},FS:{"MountPoints":[b"/media/data\0"]}},
+            "/two":{BLOCK:{"Drive":"/usb"},ENC:{"CleartextDevice":"/clear"}},
+            "/clear":{BLOCK:{"CryptoBackingDevice":"/two"},FS:{"MountPoints":[b"/media/secret\0"]}}
+        }
+        events=[]
+        def call(path,interface,method):
+            events.append((path,method))
+            if method=="Unmount":
+                disk[path][FS]["MountPoints"]=[]
+            if method=="Lock":
+                del disk["/clear"]
+        with patch("disks.snapshot",return_value=disk):
+            detach(None,disk,"/one","poweroff",call)
+        self.assertCountEqual(events[:2],[("/clear","Unmount"),("/one","Unmount")])
+        self.assertEqual(events[2:],[("/two","Lock"),("/usb","PowerOff")])
+
+    def test_busy_disk_and_system(self):
+        from disks import DRIVE,BLOCK,FS,detach
+        disk={"/usb":{DRIVE:{"Removable":True,"CanPowerOff":True}},
+              "/vol":{BLOCK:{"Drive":"/usb"},FS:{"MountPoints":[b"/\0"]}}}
+        call=MagicMock(side_effect=RuntimeError("ocupado"))
+        with self.assertRaises(ValueError):
+            detach(None,disk,"/vol","poweroff",call)
+        call.assert_not_called()
+        disk["/vol"][FS]["MountPoints"]=[b"/media/test\0"]
+        with self.assertRaises(RuntimeError):
+            detach(None,disk,"/vol","poweroff",call)
+        call.assert_called_once_with("/vol","Filesystem","Unmount")
+
+    def test_fixed_disks(self):
+        from PySide6.QtWidgets import QProgressBar
+        w=self.window()
+        w.disk_data=[dict(name="SSD",fstype="ext4",mountpoint="/",size="1G",capacity=1000,available=300)]
+        w.build_side()
+        QTest.qWait(50)
+        rect=w.disks.geometry()
+        for i in range(12):
+            p=self.src/str(i)
+            p.mkdir()
+            w.toggle_favorite(p)
+        QTest.qWait(50)
+        self.assertLessEqual(abs(w.disks.y()-rect.y()),1)
+        self.assertEqual(w.disks.height(),rect.height())
+        self.assertEqual(w.disks.itemWidget(w.disks.item(0)).findChild(QProgressBar).value(),70)
+        self.assertEqual(w.preferences.value("favorites",[],type=list),w.favorites)
+        w.toggle_favorite(p)
+        self.assertNotIn(str(p),w.favorites)
+
+    def test_folder_size(self):
+        from details import summarize
+        (self.src/"link").symlink_to(self.root)
+        self.assertEqual(summarize([self.src]),(5+len(os.fsencode(self.root)),2,0))
+
+    def test_copy_footer(self):
+        w=self.window()
+        w.start_copy([self.file],self.dest)
+        self.assertTrue(w.copy_box.isVisible())
+        self.wait(lambda:w.transfer is None)
+        self.assertFalse(w.copy_box.isVisible())
+        self.assertEqual((self.dest/self.file.name).read_text(),"Atlas")
+
+    def test_disk_assistant(self):
+        locked=dict(type="part",fstype="crypto_LUKS",mountpoint=None)
+        self.assertEqual(list(volumes([locked])),[locked])
+        child=dict(type="crypt",fstype="ext4",mountpoint="/mnt/test")
+        self.assertEqual(list(volumes([dict(locked,children=[child])])),[child])
+        bus=MagicMock()
+        manager,enc,volume=MagicMock(),MagicMock(),MagicMock()
+        bus.get_object.side_effect=[manager,enc,volume]
+        manager.GetManagedObjects.return_value={"/locked":{SERVICE+".Block":{"Device":b"/dev/example\0"}}}
+        enc.Unlock.return_value="/clear"
+        volume.Mount.return_value="/mnt/example"
+        self.assertEqual(operate(bus,"/dev/example","unlock","dummy"),"/mnt/example")
+        self.assertEqual(bus.get_object.call_args.args[-1],"/clear")
+        enc.Unlock.assert_called_once()
+        volume.Mount.assert_called_once()
+
+
+if __name__=="__main__":
+    unittest.main()
