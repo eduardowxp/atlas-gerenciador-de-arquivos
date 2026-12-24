@@ -9,7 +9,9 @@ import errno
 import os
 from pathlib import Path
 import secrets
+import shutil
 import stat
+import tempfile
 import threading
 import time
 
@@ -382,6 +384,63 @@ def _preflight(prepared, destination):
     if known and total > archives.free_space(destination):
         raise archives.ArchiveError("Não há espaço suficiente no destino.")
     return count, total, ignored
+
+
+DRAG_LIMIT = 256 << 20
+
+
+def prepare_drag(locations, stop=None):
+    """Materializa uma seleção virtual em cópia temporária privada para arrastar.
+
+    O limite evita bloquear a interface com seleções muito grandes. O
+    resultado são caminhos reais prontos para a área de transferência de
+    arraste, removidos na limpeza do armazenamento temporário do Atlas.
+    """
+    locations = list(locations)
+    if not locations:
+        raise archives.ArchiveError("Nenhum item selecionado para arrastar.")
+    total = 0
+    for location in locations:
+        _, node = archives.node_for_location(location)
+        if node.kind not in ("dir", "file"):
+            raise archives.ArchiveError("Links e arquivos especiais não podem ser arrastados.")
+        for _, item in node.walk():
+            if item.kind != "file" or item.entry is None:
+                continue
+            if item.entry.encrypted:
+                raise archives.EncryptedArchive(
+                    "Este arquivo está protegido por senha, o que ainda não é suportado.")
+            if item.entry.size:
+                total += item.entry.size
+                if total > DRAG_LIMIT:
+                    raise archives.LimitExceeded(
+                        "A seleção é grande demais para arrastar. Use Extrair seleção…")
+    root = Path(tempfile.mkdtemp(prefix="drag-", dir=str(archives.TEMP.directory())))
+    os.chmod(root, 0o700)
+    events = []
+    stop = stop or threading.Event()
+    extract_job(locations, root, stop, lambda key, value: events.append((key, value)),
+                ask=None, all_contents=False)
+    status, message = events[-1] if events else ("error", "Não foi possível preparar o arraste.")
+    if status == "error":
+        shutil.rmtree(root, ignore_errors=True)
+        raise archives.ArchiveError(message)
+    if status == "cancelled":
+        shutil.rmtree(root, ignore_errors=True)
+        raise Cancelled
+    paths = []
+    for location in locations:
+        try:
+            _, node = archives.node_for_location(location)
+        except archives.ArchiveError:
+            continue
+        candidate = root / node.name
+        if os.path.lexists(candidate):
+            paths.append(candidate)
+    if not paths:
+        shutil.rmtree(root, ignore_errors=True)
+        raise archives.ArchiveError("Nenhum item pôde ser preparado para arrastar.")
+    return paths
 
 
 def extract_job(locations, destination, stop, emit, ask=None, all_contents=False, filesystem=""):

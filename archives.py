@@ -986,13 +986,12 @@ def scan_archive(path, stop=None, use_cache=True):
     if len(entries) > MAX_ENTRIES:
         raise LimitExceeded("O arquivo compactado contém entradas demais para ser navegado com segurança.")
     catalog = Catalog(path, fmt, entries, skipped, backend, fingerprint)
-    if use_cache:
-        with _CACHE_LOCK:
-            _clear_stale_locked(path)
-            _CATALOG_CACHE[key] = catalog
-            _CATALOG_CACHE.move_to_end(key)
-            while len(_CATALOG_CACHE) > _CACHE_LIMIT:
-                _CATALOG_CACHE.popitem(last=False)
+    with _CACHE_LOCK:
+        _clear_stale_locked(path)
+        _CATALOG_CACHE[key] = catalog
+        _CATALOG_CACHE.move_to_end(key)
+        while len(_CATALOG_CACHE) > _CACHE_LIMIT:
+            _CATALOG_CACHE.popitem(last=False)
     return catalog
 
 
@@ -1244,6 +1243,7 @@ def describe(location):
     return {
         "name": name,
         "kind": kind,
+        "node_kind": node.kind,
         "is_dir": node.is_dir,
         "files": files,
         "dirs": dirs,
@@ -1252,6 +1252,8 @@ def describe(location):
         "ratio": ratio_text(total if size_known else None,
                             compressed if compressed_known else None),
         "mtime": _format_time(mtime),
+        "mtime_value": mtime,
+        "identity": catalog.identity,
         "format": catalog.label,
         "archive": str(location.source),
         "location": vfs.location_text(location),
@@ -1407,6 +1409,9 @@ def free_space(path):
 class ArchiveProvider:
     scheme = vfs.SCHEME_ARCHIVE
 
+    def recognizes(self, path):
+        return looks_like_archive(path)
+
     def listdir(self, location, stop=None):
         catalog = resolve_catalog(location.source, location.layers, stop)
         node = catalog.node(location.parts)
@@ -1416,17 +1421,43 @@ class ArchiveProvider:
             raise UnsupportedArchive("Este item não é uma pasta.")
         return catalog, list(node.children.values())
 
+    def listdir_force(self, location, stop=None):
+        catalog = resolve_catalog(location.source, location.layers, stop, use_cache=False)
+        node = catalog.node(location.parts)
+        if node is None:
+            raise ArchiveGone("Esta pasta não está mais disponível dentro do arquivo compactado.")
+        if not node.is_dir:
+            raise UnsupportedArchive("Este item não é uma pasta.")
+        return catalog, list(node.children.values())
+
+    def index(self, location, stop=None):
+        catalog = resolve_catalog(location.source, location.layers, stop)
+        records = []
+        for child in catalog.root.children.values():
+            for prefix, node in child.walk():
+                if stop is not None and stop.is_set():
+                    raise Cancelled
+                records.append((prefix, node.kind, node.size))
+        return catalog, records
+
     def inspect(self, location):
         return describe(location)
 
-    def entry_format(self, location):
-        return entry_format(location)
+    def entry_format(self, location, stop=None, progress=None):
+        return entry_format(location, stop, progress)
 
-    def nested_location(self, location):
-        return nested_location(location)
+    def nested_location(self, location, stop=None, progress=None):
+        return nested_location(location, stop, progress)
+
+    def extract_to_temp(self, location, limit=None, stop=None, suffix="", progress=None):
+        return extract_to_temp(location, limit=limit, stop=stop, suffix=suffix,
+                               progress=progress)
 
     def open_stream(self, location):
         return open_entry_stream(location)
+
+    def cleanup(self):
+        TEMP.cleanup()
 
 
 PROVIDER = ArchiveProvider()

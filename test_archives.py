@@ -341,6 +341,56 @@ class CoreTests(unittest.TestCase):
                                     threading.Event(), emit, all_contents=True)
         self.assertEqual(events[-1][0], "error")
 
+    def test_archive_changed_during_extraction_and_symlink_defense(self):
+        path = self.make_zip("fonte.zip", {
+            "grande.bin": b"x" * (1 << 20),
+            "sub/fora.txt": b"malicioso",
+        })
+        dest = self.root / "dest"
+        dest.mkdir()
+        events, emit = self.events()
+        replaced = []
+        original = archive_extract._Extraction.progress
+        case = self
+
+        def replace_during(self, force=False):
+            if not force and not replaced:
+                replacement = case.make_zip("troca.zip", {"outro.txt": b"novo"})
+                os.replace(replacement, path)
+                replaced.append(True)
+            original(self, force)
+        archive_extract._Extraction.progress = replace_during
+        try:
+            archive_extract.extract_job([vfs.VirtualPath(path)], dest,
+                                        threading.Event(), emit, all_contents=True)
+        finally:
+            archive_extract._Extraction.progress = original
+        self.assertTrue(replaced)
+        self.assertEqual(events[-1][0], "error")
+        self.assertIn("mudou", events[-1][1])
+        self.assertEqual([p for p in dest.rglob("*") if p.is_file()], [])
+
+        # Links no destino nunca podem desviar a extração para fora da pasta.
+        archive = self.make_zip("links.zip", {
+            "sub/fora.txt": b"nao escrever",
+            "alvo.txt": b"tambem nao",
+        })
+        outside = self.root / "fora"
+        outside.mkdir()
+        (outside / "segredo.txt").write_text("original")
+        safe = self.root / "seguro"
+        safe.mkdir()
+        (safe / "sub").symlink_to(outside, target_is_directory=True)
+        (safe / "alvo.txt").symlink_to(outside / "segredo.txt")
+        events, emit = self.events()
+        archive_extract.extract_job([vfs.VirtualPath(archive)], safe,
+                                    threading.Event(), emit, all_contents=True)
+        self.assertEqual(events[-1][0], "success")
+        self.assertEqual((outside / "segredo.txt").read_text(), "original")
+        self.assertEqual(sorted(p.name for p in outside.iterdir()), ["segredo.txt"])
+        self.assertFalse((safe / "sub" / "fora.txt").exists())
+        self.assertFalse((safe / "alvo (cópia).txt").exists())
+
     def test_missing_dependency_and_seven_zip(self):
         old = archives._LIBARCHIVE, archives._LIBARCHIVE_ERROR
         archives._LIBARCHIVE = None

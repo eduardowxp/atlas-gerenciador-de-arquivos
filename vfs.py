@@ -7,11 +7,13 @@ Provedores adicionais (SFTP, ISO, remoto) podem ser registrados por esquema
 sem alterar a navegação.
 """
 from dataclasses import dataclass
+import json
 from pathlib import Path
 import os
 
 
 SCHEME_ARCHIVE = "archive"
+VIRTUAL_MIME = "application/x-atlas-virtual-paths"
 
 
 @dataclass(frozen=True)
@@ -58,14 +60,53 @@ def is_virtual(location):
     return isinstance(location, VirtualPath)
 
 
+def _escape_chunk(text):
+    """Escapa apenas sequências que colidiriam com o delimitador ``!/``."""
+    out = []
+    length = len(text)
+    for index, char in enumerate(text):
+        if char == "\\":
+            out.append("\\\\")
+        elif char == "!" and index + 1 < length and text[index + 1] == "/":
+            out.append("\\!")
+        else:
+            out.append(char)
+    return "".join(out)
+
+
+def _split_chunks(text):
+    """Divide o texto nos delimitadores ``!/`` sem confundir nomes literais."""
+    chunks = []
+    current = []
+    delimiter = False
+    index = 0
+    length = len(text)
+    while index < length:
+        char = text[index]
+        if char == "\\" and index + 1 < length and text[index + 1] in ("\\", "!"):
+            current.append(text[index + 1])
+            index += 2
+            continue
+        if char == "!" and index + 1 < length and text[index + 1] == "/":
+            chunks.append("".join(current))
+            current = []
+            delimiter = True
+            index += 2
+            continue
+        current.append(char)
+        index += 1
+    chunks.append("".join(current))
+    return chunks, delimiter
+
+
 def location_text(location):
     """Texto editável que representa o caminho, real ou virtual."""
     if not isinstance(location, VirtualPath):
         return str(location)
-    text = str(location.source)
+    text = _escape_chunk(str(location.source))
     for layer in location.layers:
-        text += "!/" + "/".join(layer)
-    text += "!/" + "/".join(location.parts)
+        text += "!/" + _escape_chunk("/".join(layer))
+    text += "!/" + _escape_chunk("/".join(location.parts))
     return text
 
 
@@ -89,12 +130,17 @@ def real_directory(location):
 def parse_location(text):
     """Converte texto da barra de endereços em `Path` ou `VirtualPath`."""
     text = os.path.expanduser(str(text))
-    if "!/" not in text:
+    try:
+        if os.path.exists(text):
+            return Path(os.path.abspath(text))
+    except (OSError, ValueError):
+        pass
+    pieces, virtual = _split_chunks(text)
+    if not virtual:
         return Path(os.path.abspath(text))
-    pieces = text.split("!/")
-    source = Path(os.path.abspath(pieces[0]))
     if not pieces[0]:
         raise ValueError("Caminho virtual inválido.")
+    source = Path(os.path.abspath(pieces[0]))
     def components(chunk):
         parts = tuple(part for part in chunk.split("/") if part)
         if any(part in (".", "..", "\0") for part in parts):
@@ -104,6 +150,34 @@ def parse_location(text):
     if any(not layer for layer in layers):
         raise ValueError("Caminho virtual inválido.")
     return VirtualPath(source, layers, components(pieces[-1]))
+
+
+def encode_locations(locations):
+    """Serializa locais virtuais para a área de transferência do Atlas."""
+    return json.dumps([location_text(location) for location in locations]).encode("utf-8")
+
+
+def decode_locations(data):
+    """Valida locais virtuais recebidos da área de transferência."""
+    try:
+        raw = bytes(data).decode("utf-8")
+        values = json.loads(raw)
+    except (TypeError, ValueError, UnicodeError):
+        return None
+    if not isinstance(values, list) or len(values) > 200_000:
+        return None
+    result = []
+    for text in values:
+        if not isinstance(text, str):
+            return None
+        try:
+            location = parse_location(text)
+        except ValueError:
+            return None
+        if not isinstance(location, VirtualPath):
+            return None
+        result.append(location)
+    return result
 
 
 def location_for_index(model, index):
@@ -136,3 +210,28 @@ def provider_for(location, scheme=None):
         if provider is None:
             raise ValueError("Provedor de arquivos virtuais não está disponível.")
     return provider
+
+
+def open_location(path):
+    """Entrada de arquivo real reconhecida por um provedor virtual registrado."""
+    if is_virtual(path):
+        return path
+    path = Path(path)
+    if SCHEME_ARCHIVE not in _PROVIDERS:
+        try:
+            provider_for(None, scheme=SCHEME_ARCHIVE)
+        except ValueError:
+            pass
+    for scheme, provider in list(_PROVIDERS.items()):
+        recognizes = getattr(provider, "recognizes", None)
+        if recognizes is not None and recognizes(path):
+            return VirtualPath(path, scheme=scheme)
+    return None
+
+
+def cleanup():
+    """Libera recursos temporários de todos os provedores registrados."""
+    for provider in list(_PROVIDERS.values()):
+        release = getattr(provider, "cleanup", None)
+        if release is not None:
+            release()
