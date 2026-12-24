@@ -23,8 +23,15 @@ from operations import InvalidMove, Cancelled, Decisions, disk_error, explain, i
 from disks import protected
 from details import DetailsDialog, size_text
 from widgets import Grid, Details, Destination
+from archive_model import VirtualFiles
+from archive_tasks import ArchiveExtract, ArchivePrepare
+import vfs
+from vfs import (VIRTUAL_MIME, VirtualPath, decode_locations, encode_locations,
+                 is_virtual, location_for_index, location_text, real_directory)
 
 ROOT = Path(__file__).resolve().parent
+OPEN_ARCHIVE_LIMIT = 512 << 20
+DANGEROUS_SUFFIXES = (".desktop", ".sh", ".appimage", ".exe", ".bat", ".run")
 
 
 def ask(parent, title, text="", secret=False):
@@ -128,9 +135,15 @@ class Pane(QWidget):
         self.default_model = self.model
         self.large = LargeFiles(self,self.model)
         self.large.directoryLoaded.connect(self.loaded)
+        self.virtual = VirtualFiles(self,owner.preferences)
+        self.virtual.directoryLoaded.connect(self.loaded)
+        self.virtual.failed.connect(self.virtual_failed)
         self.path = None
         self.history = []
         self.position = -1
+        self._virtual_snapshot = None
+        self._skip_virtual_snapshot = False
+        self._pending_select = None
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0,0,0,0)
         layout.setSpacing(8)
@@ -141,7 +154,7 @@ class Pane(QWidget):
             return tool(key, title, fn, owner.light)
         self.prev = control("back","Voltar",lambda:self.step(-1))
         self.next = control("forward","Avançar",lambda:self.step(1))
-        up = control("up","Subir uma pasta",lambda:self.go(self.path.parent))
+        up = control("up","Subir uma pasta",lambda:self.go(self.path.parent))  # também volta ao diretório real
         self.toolbar.addWidget(tool_group(self.prev,self.next,up))
         self.address = Field("Localização")
         self.address.setMinimumWidth(90)
@@ -205,12 +218,19 @@ class Pane(QWidget):
         self.model.directoryLoaded.connect(self.loaded)
         self.model.rowsInserted.connect(lambda *_:self.count())
         self.model.rowsRemoved.connect(lambda *_:self.count())
-        self.go(path if path.is_dir() else Path.home())
+        if not is_virtual(path) and not path.is_dir():
+            path = Path.home()
+        self.go(path)
         self.mode(owner.preferences.value("mode",0,type=int))
+
+    def path_title(self, path):
+        if is_virtual(path):
+            return path.name or path.source.name
+        return "Início" if path == Path.home() else path.name or "Sistema"
 
     def fit_title(self):
         # Limite a área clicável ao texto para deixar o vidro livre para arraste.
-        title = "Início" if self.path == Path.home() else self.path.name or "Sistema"
+        title = self.path_title(self.path)
         metrics = self.place_name.fontMetrics()
         width = max(0,self.location_box.width()-20)
         visible = metrics.elidedText(title, Qt.ElideMiddle, width)
@@ -220,18 +240,100 @@ class Pane(QWidget):
     def edit_path(self):
         self.activate()
         self.location_box.setCurrentWidget(self.address)
-        self.address.setText(str(self.path))
+        text = location_text(self.path)
+        self.address.setText(text)
         self.address.setFocus()
         self.address.selectAll()
 
     def enter_path(self):
-        if self.go(Path(self.address.text()).expanduser()):
+        text = self.address.text().strip()
+        if not text:
+            self.stack.currentWidget().setFocus()
+            return
+        try:
+            target = vfs.parse_location(text)
+        except ValueError as error:
+            self.owner.message(str(error) or "Caminho virtual inválido.")
+            return
+        if self.go(target):
             self.stack.currentWidget().setFocus()
 
     def loaded(self, path):
-        if self.sender() is self.model and str(self.path) == path:
+        sender = self.sender()
+        if self.path is None or str(self.path) != path:
+            return
+        if sender is self.virtual or sender is self.model:
+            if sender is self.virtual:
+                self._virtual_snapshot = None
+                self.apply_pending_selection()
             self.count()
             self.directoryLoaded.emit(path)
+
+    def apply_pending_selection(self):
+        target = self._pending_select
+        if target is None or not is_virtual(target):
+            return
+        if (self.model is not self.virtual or self.path is None
+                or not is_virtual(self.path) or self.virtual.running):
+            return
+        if (target.source != self.path.source or target.layers != self.path.layers
+                or target.parts[:-1] != self.path.parts or not target.parts):
+            return
+        self._pending_select = None
+        idx = self.virtual.by_path(target)
+        if idx.isValid():
+            view = self.stack.currentWidget()
+            view.setCurrentIndex(idx)
+            view.scrollTo(idx)
+
+    def show_location(self, location):
+        if not is_virtual(location):
+            self.go(location)
+            return
+        parent = location.parent
+        self._pending_select = location
+        if parent == self.path and self.model is self.virtual and not self.virtual.running:
+            self.apply_pending_selection()
+        else:
+            self.go(parent)
+
+    def virtual_failed(self, message):
+        location = self.virtual.current
+        if location is None or not is_virtual(self.path) or self.path != location:
+            return
+        self._pending_select = None
+        self.owner.message(message)
+        snapshot = self._virtual_snapshot
+        self._virtual_snapshot = None
+        if snapshot is None:
+            if is_virtual(self.path):
+                # O arquivo mudou ou sumiu durante a navegação: volte ao diretório real
+                # e descarte o histórico virtual inválido.
+                fallback = real_directory(self.path)
+                if not fallback.is_dir():
+                    fallback = Path.home()
+                self.history = [fallback]
+                self.position = 0
+                self._skip_virtual_snapshot = True
+                try:
+                    self.go(fallback, remember=False)
+                finally:
+                    self._skip_virtual_snapshot = False
+            return
+        old_path, old_history, old_position = snapshot
+        self.history, self.position = old_history, old_position
+        if old_path is None or old_path == location:
+            fallback = real_directory(location)
+            if not fallback.is_dir():
+                fallback = Path.home()
+            self.history = self.history[:max(self.position, 0)] + [fallback]
+            self.position = len(self.history) - 1
+            old_path = fallback
+        self._skip_virtual_snapshot = True
+        try:
+            self.go(old_path, remember=False)
+        finally:
+            self._skip_virtual_snapshot = False
 
     def eventFilter(self, obj, event):
         if obj is self.location_box and event.type() == QEvent.Resize and self.path:
@@ -281,19 +383,70 @@ class Pane(QWidget):
         if self.model is self.large and self.large.running and not n:
             self.status.setText("Carregando…")
             return
-        self.status.setText(f"{n} itens" + (f"   ·   {selected} selecionados" if selected else ""))
+        if self.model is self.virtual and self.virtual.running and not n:
+            self.status.setText("Carregando…")
+            return
+        suffix = "   ·   Arquivo compactado · somente leitura" if self.model is self.virtual else ""
+        self.status.setText(f"{n} itens" + (f"   ·   {selected} selecionados" if selected else "") + suffix)
 
     def selection(self):
         view = self.stack.currentWidget()
-        return [Path(self.model.filePath(i)) for i in view.selectionModel().selectedIndexes()
+        return [location_for_index(self.model, i) for i in view.selectionModel().selectedIndexes()
                 if i.column() == 0 and i.parent() == view.rootIndex()]
 
-    def go(self, path, remember=True):
+    def bind_model(self, model, use_large=False):
+        previous = self.model
+        if not use_large:
+            self.large.stop()
+        if previous is self.virtual and model is not self.virtual:
+            self.virtual.stop()
+        self.model = model
+        grid = self.stack.widget(0)
+        grid.setBatchSize(2048)
+        grid.setLayoutMode(QListView.Batched if use_large else QListView.SinglePass)
+        header = self.stack.widget(1).header()
+        column, order = header.sortIndicatorSection(), header.sortIndicatorOrder()
+        for i in range(2):
+            view = self.stack.widget(i)
+            old = view.selectionModel()
+            view.setModel(model)
+            old.deleteLater()
+            view.selectionModel().selectionChanged.connect(self.count)
+            view.selectionModel().selectionChanged.connect(self.owner.silica_preview.cancel)
+            view.selectionModel().currentChanged.connect(self.owner.silica_preview.cancel)
+        if model is self.virtual:
+            model.column, model.order = max(0, min(3, column)), order
+        else:
+            model.sort(column, order)
+
+    def _set_location_text(self, path):
+        title = self.path_title(path)
+        self.fit_title()
+        text = location_text(path)
+        if is_virtual(path):
+            self.place_name.setToolTip(text+"  ·  Arquivo compactado · somente leitura  ·  Ctrl+L")
+            self.address.setToolTip(text+"  ·  Arquivo compactado · somente leitura")
+        else:
+            self.place_name.setToolTip(text+"  ·  Ctrl+L")
+            self.address.setToolTip(text)
+        self.place_name.setAccessibleName("Editar caminho de "+title)
+        self.address.setText(text)
+        self.address.setCursorPosition(len(text))
+
+    def go(self, path, remember=True, force=False):
         self.owner.silica_preview.cancel()
+        if isinstance(path, str):
+            try:
+                path = vfs.parse_location(path)
+            except ValueError as error:
+                self.owner.message(str(error) or "Caminho inválido.")
+                return False
+        if is_virtual(path):
+            return self.go_virtual(path, remember, force)
         path = Path(os.path.abspath(path))
         if not path.is_dir() or not os.access(path,os.R_OK|os.X_OK):
             if self.path is None and path != Path.home():
-                return self.go(Path.home())
+                return self.go(Path.home(), remember=False)
             self.owner.message("Você não tem permissão para acessar esta pasta." if path.is_dir() else "Esta pasta não está mais disponível.")
             return False
         if remember and path != self.path:
@@ -301,33 +454,12 @@ class Pane(QWidget):
             self.position += 1
         changed = self.path is not None and self.path != path
         self.path = path
-        title = "Início" if path == Path.home() else path.name or "Sistema"
-        self.fit_title()
-        self.place_name.setToolTip(str(path)+"  ·  Ctrl+L")
-        self.place_name.setAccessibleName("Editar caminho de "+title)
-        self.address.setText(str(path))
-        self.address.setToolTip(str(path))
-        self.address.setCursorPosition(len(str(path)))
+        self._virtual_snapshot = None
+        self._set_location_text(path)
         use_large = large_directory(path)
         model = self.large if use_large else self.default_model
         if model is not self.model:
-            if not use_large:
-                self.large.stop()
-            self.model = model
-            grid = self.stack.widget(0)
-            grid.setBatchSize(2048)
-            grid.setLayoutMode(QListView.Batched if use_large else QListView.SinglePass)
-            header = self.stack.widget(1).header()
-            column, order = header.sortIndicatorSection(), header.sortIndicatorOrder()
-            for i in range(2):
-                view = self.stack.widget(i)
-                previous = view.selectionModel()
-                view.setModel(model)
-                previous.deleteLater()
-                view.selectionModel().selectionChanged.connect(self.count)
-                view.selectionModel().selectionChanged.connect(self.owner.silica_preview.cancel)
-                view.selectionModel().currentChanged.connect(self.owner.silica_preview.cancel)
-            model.sort(column,order)
+            self.bind_model(model, use_large)
         root = self.model.setRootPath(str(path))
         for i in range(2):
             view = self.stack.widget(i)
@@ -342,6 +474,40 @@ class Pane(QWidget):
         self.count()
         return True
 
+    def go_virtual(self, path, remember=True, force=False):
+        snapshot = None
+        if not self._skip_virtual_snapshot:
+            snapshot = (self.path, list(self.history), self.position)
+        if remember and path != self.path:
+            self.history[self.position+1:] = [path]
+            self.position += 1
+        changed = self.path is not None and self.path != path
+        self._virtual_snapshot = snapshot
+        self.path = path
+        self._set_location_text(path)
+        model = self.virtual
+        if model is not self.model:
+            self.bind_model(model, False)
+        root = model.setRootPath(path, force=force)
+        for i in range(2):
+            view = self.stack.widget(i)
+            view.clearSelection()
+            view.setRootIndex(root)
+            view.scrollToTop()
+        if changed:
+            reveal(self.stack.currentWidget().viewport())
+        self.prev.setEnabled(self.position > 0)
+        self.next.setEnabled(self.position < len(self.history)-1)
+        self.activate()
+        self.count()
+        return True
+
+    def refresh(self):
+        if is_virtual(self.path):
+            self.go(self.path, remember=False, force=True)
+        else:
+            self.go(self.path)
+
     def step(self, delta):
         new = self.position + delta
         if 0 <= new < len(self.history):
@@ -350,9 +516,33 @@ class Pane(QWidget):
                 self.position -= delta
 
     def open_index(self, index):
-        path = Path(self.model.filePath(index))
         if not index.isValid():
             return
+        if self.model is self.virtual:
+            location = location_for_index(self.model, index)
+            node = self.model.node(index)
+            if location is None or node is None:
+                return
+            if node.kind == "dir":
+                self.go(location)
+                return
+            if node.kind != "file":
+                self.owner.message("Links e arquivos especiais de arquivos compactados não são abertos.")
+                return
+            entry = node.entry
+            if entry is not None and entry.encrypted:
+                self.owner.message("Este arquivo está protegido por senha, o que ainda não é suportado.")
+                return
+            suffix = Path(node.name).suffix.lower()
+            executable = bool(entry is not None and entry.mode and entry.mode & 0o111)
+            if executable or suffix in DANGEROUS_SUFFIXES:
+                if not Confirm(self.owner,"Abrir arquivo executável?",
+                               "Este arquivo pode executar código no seu computador. "
+                               "Ele será preparado em uma pasta temporária segura.","Abrir").exec():
+                    return
+            self.owner.start_archive_prepare(location, "smart", self)
+            return
+        path = Path(self.model.filePath(index))
         if path.is_symlink() and not path.exists():
             self.owner.message("O destino deste link não está mais disponível.")
             return
@@ -362,7 +552,15 @@ class Pane(QWidget):
         if not path.is_file() or not os.access(path,os.R_OK):
             self.owner.message("Não foi possível acessar este arquivo.")
             return
-        if os.access(path,os.X_OK) or path.suffix.lower() in (".desktop",".sh",".appimage",".exe",".bat",".run"):
+        try:
+            target = vfs.open_location(path)
+        except Exception as error:
+            self.owner.message(str(error) or "Não foi possível abrir este arquivo.")
+            return
+        if target is not None:
+            self.go(target)
+            return
+        if os.access(path,os.X_OK) or path.suffix.lower() in DANGEROUS_SUFFIXES:
             if not Confirm(self.owner,"Abrir arquivo executável?",
                            "Este arquivo pode executar código no seu computador.","Abrir").exec():
                 return
@@ -379,33 +577,66 @@ class Pane(QWidget):
         elif not view.selectionModel().isSelected(idx):
             view.setCurrentIndex(idx)
         paths = self.selection()
+        virtual = self.model is self.virtual
         menu = Menu(self)
         if idx.isValid():
             menu.addAction("Abrir",lambda:self.open_index(idx))
-            path = Path(self.model.filePath(idx))
-            if path.is_dir():
-                menu.addAction("Abrir em nova aba",lambda:owner.new_tab(path))
-                owner.favorite_action(menu,path)
-                colors = Menu(menu, "Cor da pasta")
-                menu.addMenu(colors)
-                for name, code in COLORS.items():
-                    colors.addAction(folder(code), name, lambda checked=False,c=code:owner.color(path,c))
-                colors.addAction("Restaurar padrão",lambda:owner.color(path,None))
+            if virtual:
+                location = location_for_index(self.model, idx)
+                node = self.model.node(idx)
+                if node is not None and node.kind == "dir":
+                    menu.addAction("Abrir em nova aba",lambda:owner.new_tab(location))
+                    menu.addAction("Abrir em outro painel",lambda:owner.split_with(location))
+                menu.addSeparator()
+                menu.addAction("Copiar",owner.copy)
+                menu.addAction("Extrair seleção…",owner.extract_selection)
+                menu.addAction("Extrair todo o arquivo compactado…",owner.extract_all)
+                if owner.other() and paths and not is_virtual(owner.other().path):
+                    menu.addAction("Extrair seleção para o outro painel",
+                                   lambda:owner.start_extract(paths,owner.other().path,False))
+                menu.addAction("Detalhes    Alt+Enter",owner.details)
+                menu.addSeparator()
+                menu.addAction("Mostrar ocultos",owner.hidden).setCheckable(True)
+                menu.actions()[-1].setChecked(owner.show_hidden)
+                menu.addAction("Pesquisar no arquivo compactado…    Ctrl+F",owner.search_archive)
+                menu.addAction("Atualizar    F5",owner.refresh)
+            else:
+                path = Path(self.model.filePath(idx))
+                if path.is_dir():
+                    menu.addAction("Abrir em nova aba",lambda:owner.new_tab(path))
+                    owner.favorite_action(menu,path)
+                    colors = Menu(menu, "Cor da pasta")
+                    menu.addMenu(colors)
+                    for name, code in COLORS.items():
+                        colors.addAction(folder(code), name, lambda checked=False,c=code:owner.color(path,c))
+                    colors.addAction("Restaurar padrão",lambda:owner.color(path,None))
+                menu.addSeparator()
+                menu.addAction("Copiar",owner.copy)
+                menu.addAction("Cópia segura para…",owner.choose_copy)
+                menu.addAction("Mover para…",owner.move)
+                if owner.other():
+                    menu.addAction("Copiar para o outro painel",lambda:owner.start_copy(paths,owner.other().path))
+                if len(paths)==1:
+                    menu.addAction("Renomear",owner.rename)
+                menu.addAction("Detalhes    Alt+Enter",owner.details)
+                menu.addAction("Mover para a lixeira",owner.trash)
+                menu.addSeparator()
+                menu.addAction("Nova pasta",owner.mkdir)
+                menu.addAction("Colar com verificação",owner.paste).setEnabled(owner.can_paste())
+                menu.addAction("Mostrar ocultos",owner.hidden).setCheckable(True)
+                menu.actions()[-1].setChecked(owner.show_hidden)
+        elif virtual:
+            menu.addAction("Extrair todo o arquivo compactado…",owner.extract_all)
+            menu.addAction("Pesquisar no arquivo compactado…    Ctrl+F",owner.search_archive)
             menu.addSeparator()
-            menu.addAction("Copiar",owner.copy)
-            menu.addAction("Cópia segura para…",owner.choose_copy)
-            menu.addAction("Mover para…",owner.move)
-            if owner.other():
-                menu.addAction("Copiar para o outro painel",lambda:owner.start_copy(paths,owner.other().path))
-            if len(paths)==1:
-                menu.addAction("Renomear",owner.rename)
-            menu.addAction("Detalhes    Alt+Enter",owner.details)
-            menu.addAction("Mover para a lixeira",owner.trash)
-            menu.addSeparator()
-        menu.addAction("Nova pasta",owner.mkdir)
-        menu.addAction("Colar com verificação",owner.paste).setEnabled(owner.can_paste())
-        menu.addAction("Mostrar ocultos",owner.hidden).setCheckable(True)
-        menu.actions()[-1].setChecked(owner.show_hidden)
+            menu.addAction("Mostrar ocultos",owner.hidden).setCheckable(True)
+            menu.actions()[-1].setChecked(owner.show_hidden)
+            menu.addAction("Atualizar    F5",owner.refresh)
+        else:
+            menu.addAction("Nova pasta",owner.mkdir)
+            menu.addAction("Colar com verificação",owner.paste).setEnabled(owner.can_paste())
+            menu.addAction("Mostrar ocultos",owner.hidden).setCheckable(True)
+            menu.actions()[-1].setChecked(owner.show_hidden)
         menu.exec(view.viewport().mapToGlobal(pos))
         menu.deleteLater()
 
@@ -569,14 +800,16 @@ class Atlas(Window):
         path = self.pane().path
         self.sidebar.clearSelection()
         self.disks.clearSelection()
-        for item in self.places():
-            target = item.data(Qt.UserRole)
-            if isinstance(target,dict):
-                target = target.get("mountpoint")
-            if target == str(path):
-                item.setSelected(True)
-                break
-        tint = QColor(self.preferences.value(color_key(path),"#84a7bf"))
+        if not is_virtual(path):
+            for item in self.places():
+                target = item.data(Qt.UserRole)
+                if isinstance(target,dict):
+                    target = target.get("mountpoint")
+                if target == str(path):
+                    item.setSelected(True)
+                    break
+        color_path = real_directory(path) if is_virtual(path) else path
+        tint = QColor(self.preferences.value(color_key(color_path),"#84a7bf"))
         if self.tint == tint:
             return
         self.tint = tint
@@ -683,10 +916,18 @@ class Atlas(Window):
         page = self.page()
         if page:
             self.sync_header()
-            names = [page.widget(i).path.name or "/" for i in range(page.count())]
+            names = [self.pane_title(page.widget(i).path) for i in range(page.count())]
             self.tabs.setTabText(self.tabs.currentIndex(),"  ·  ".join(names).replace("&","&&"))
-            self.tabs.setTabToolTip(self.tabs.currentIndex(),str(page.active.path))
+            tip = location_text(page.active.path)
+            if is_virtual(page.active.path):
+                tip += "  ·  Arquivo compactado · somente leitura"
+            self.tabs.setTabToolTip(self.tabs.currentIndex(),tip)
             self.sync_place()
+
+    def pane_title(self, path):
+        if is_virtual(path):
+            return path.name or path.source.name or "/"
+        return path.name or "/"
 
     def new_tab(self,path=None):
         page = QSplitter(Qt.Horizontal)
@@ -725,6 +966,19 @@ class Atlas(Window):
             pane.activate()
         self.title()
 
+    def split_with(self, path):
+        page = self.page()
+        other = self.other()
+        if other:
+            other.go(path)
+            other.activate()
+        else:
+            pane = Pane(self, path)
+            page.addWidget(pane)
+            page.setSizes([500,500])
+            pane.activate()
+        self.title()
+
     def toggle_previews(self,enabled):
         self.previews.enabled = enabled
         self.preferences.setValue("previews",enabled)
@@ -738,10 +992,18 @@ class Atlas(Window):
 
     def options(self):
         menu = Menu(self)
-        self.favorite_action(menu,self.pane().path)
+        pane = self.pane()
+        virtual = is_virtual(pane.path)
+        if not virtual:
+            self.favorite_action(menu,pane.path)
         menu.addAction("Detalhes    Alt+Enter",self.details)
-        menu.addAction("Nova pasta    Ctrl+Shift+N",self.mkdir)
-        menu.addAction("Cópia segura para…",self.choose_copy).setEnabled(bool(self.pane().selection()))
+        if virtual:
+            menu.addAction("Extrair seleção…",self.extract_selection).setEnabled(bool(pane.selection()))
+            menu.addAction("Extrair todo o arquivo compactado…",self.extract_all)
+            menu.addAction("Pesquisar no arquivo compactado…    Ctrl+F",self.search_archive)
+        else:
+            menu.addAction("Nova pasta    Ctrl+Shift+N",self.mkdir)
+            menu.addAction("Cópia segura para…",self.choose_copy).setEnabled(bool(pane.selection()))
         menu.addSeparator()
         hidden = menu.addAction("Mostrar ocultos    Ctrl+H",self.hidden)
         hidden.setCheckable(True)
@@ -765,6 +1027,7 @@ class Atlas(Window):
                    "Ctrl+2":lambda:self.pane().mode(1),"Alt+Up":lambda:self.pane().go(self.pane().path.parent),
                    "Alt+Left":lambda:self.pane().step(-1),"Alt+Right":lambda:self.pane().step(1),
                    "Ctrl+C":self.copy,"Ctrl+V":self.paste,"F2":self.rename,
+                   "Ctrl+F":self.search_archive,
                    "Delete":self.trash,"F5":self.refresh}
         for key,fn in actions.items():
             QShortcut(QKeySequence(key),self,activated=fn)
@@ -783,12 +1046,16 @@ class Atlas(Window):
             listing.reload()
         for model in self.findChildren(Files):
             model.setFilter(self.filters())
+        for listing in self.findChildren(VirtualFiles):
+            listing.reload()
 
     def refresh(self):
         self.scan()
-        self.pane().go(self.pane().path)
+        self.pane().refresh()
 
     def color(self,path,code):
+        if is_virtual(path):
+            return
         key = color_key(path)
         if code:
             self.preferences.setValue(key,code)
@@ -799,6 +1066,9 @@ class Atlas(Window):
         self.sync_place()
 
     def mkdir(self):
+        if is_virtual(self.pane().path):
+            self.message("Não é possível criar pastas dentro de um arquivo compactado (somente leitura).")
+            return
         name = ask(self,"Nova pasta")
         if name:
             try:
@@ -807,6 +1077,9 @@ class Atlas(Window):
                 self.message(explain(exc))
 
     def rename(self):
+        if is_virtual(self.pane().path):
+            self.message("Não é possível renomear dentro de um arquivo compactado (somente leitura).")
+            return
         paths = self.pane().selection()
         if len(paths)!=1:
             return
@@ -876,6 +1149,9 @@ class Atlas(Window):
         self.offer_undo(problem or "Operação desfeita.",pending)
 
     def trash(self):
+        if is_virtual(self.pane().path):
+            self.message("Não é possível excluir itens de um arquivo compactado (somente leitura).")
+            return
         paths = self.pane().selection()
         if not paths:
             return
@@ -910,18 +1186,24 @@ class Atlas(Window):
             text += " Para restaurar todos, abra a lixeira."
         self.offer_undo(text,receipts)
 
-    def pick_destination(self, moving=False):
-        dialog = Destination(self,moving)
+    def pick_destination(self, moving=False, extraction=False):
+        dialog = Destination(self,moving,extraction)
         target = dialog.path if dialog.exec() == QDialog.Accepted else None
         dialog.deleteLater()
         return target
 
     def move(self):
+        if is_virtual(self.pane().path):
+            self.message("Não é possível mover itens de um arquivo compactado (somente leitura).")
+            return
         paths = self.pane().selection()
         if paths and (target := self.pick_destination(True)):
             self.move_to(paths,target)
 
     def move_to(self,paths,target):
+        if any(is_virtual(path) for path in paths) or is_virtual(target):
+            self.message("Itens de arquivos compactados são somente leitura. Use Extrair para copiá-los.")
+            return
         if self.transfer or self.operation:
             self.message("Aguarde o término da operação atual.")
             return
@@ -951,27 +1233,100 @@ class Atlas(Window):
 
     def copy(self):
         paths = self.pane().selection()
-        if paths:
-            data = QMimeData()
-            data.setUrls([QUrl.fromLocalFile(str(p)) for p in paths])
+        if not paths:
+            return
+        data = QMimeData()
+        if is_virtual(paths[0]):
+            data.setData(VIRTUAL_MIME, encode_locations(paths))
             QApplication.clipboard().setMimeData(data)
-            self.message(f"{len(paths)} item(ns) para copiar. Escolha o destino e use Ctrl+V.")
+            self.message(f"{len(paths)} item(ns) virtuais para copiar. Escolha uma pasta real e use Ctrl+V.")
+            return
+        data.setUrls([QUrl.fromLocalFile(str(p)) for p in paths])
+        QApplication.clipboard().setMimeData(data)
+        self.message(f"{len(paths)} item(ns) para copiar. Escolha o destino e use Ctrl+V.")
+
+    def clipboard_virtual(self):
+        data = QApplication.clipboard().mimeData()
+        if not data or not data.hasFormat(VIRTUAL_MIME):
+            return None
+        return decode_locations(bytes(data.data(VIRTUAL_MIME)))
 
     def can_paste(self):
         data = QApplication.clipboard().mimeData()
-        return bool(data and data.hasUrls() and all(url.isLocalFile() and not url.host() for url in data.urls()))
+        if not data:
+            return False
+        if data.hasFormat(VIRTUAL_MIME):
+            return decode_locations(bytes(data.data(VIRTUAL_MIME))) is not None
+        return bool(data.hasUrls() and all(url.isLocalFile() and not url.host() for url in data.urls()))
 
     def paste(self):
-        if self.can_paste():
-            self.start_copy([Path(u.toLocalFile()) for u in QApplication.clipboard().mimeData().urls()], self.pane().path)
+        if is_virtual(self.pane().path):
+            self.message("Não é possível colar dentro de um arquivo compactado (somente leitura).")
+            return
+        if not self.can_paste():
+            return
+        target = Path(self.pane().path)
+        locations = self.clipboard_virtual()
+        if locations is not None:
+            if locations:
+                self.start_extract(locations, target, False)
+            else:
+                self.message("A área de transferência virtual está vazia.")
+            return
+        self.start_copy([Path(u.toLocalFile()) for u in QApplication.clipboard().mimeData().urls()], target)
 
     def choose_copy(self):
+        if is_virtual(self.pane().path):
+            self.extract_selection()
+            return
         paths = self.pane().selection()
         target = self.pick_destination()
         if target:
             self.start_copy(paths,Path(target))
 
+    def extraction_target(self):
+        target = self.pick_destination(extraction=True)
+        return Path(target) if target else None
+
+    def extract_selection(self):
+        pane = self.pane()
+        if not is_virtual(pane.path):
+            return
+        locations = pane.selection()
+        if not locations:
+            self.message("Selecione os itens que deseja extrair.")
+            return
+        target = self.extraction_target()
+        if target is not None:
+            self.start_extract(locations, target, False)
+
+    def extract_all(self):
+        pane = self.pane()
+        if not is_virtual(pane.path):
+            return
+        root = VirtualPath(pane.path.source, pane.path.layers, ())
+        target = self.extraction_target()
+        if target is not None:
+            self.start_extract([root], target, True)
+
+    def search_archive(self):
+        pane = self.pane()
+        if not is_virtual(pane.path):
+            self.message("A pesquisa está disponível dentro de arquivos compactados.")
+            return
+        from archive_search import ArchiveSearch
+        dialog = ArchiveSearch(self, pane.path)
+        if dialog.exec() == QDialog.Accepted and dialog.chosen is not None:
+            if getattr(dialog, "chosen_kind", None) == "dir":
+                pane.go(dialog.chosen)
+            else:
+                pane.show_location(dialog.chosen)
+        dialog.deleteLater()
+
     def start_copy(self,paths,target):
+        if is_virtual(target) or any(is_virtual(path) for path in paths):
+            self.message("Itens de arquivos compactados são somente leitura. Use Extrair para copiá-los.")
+            return
         if self.operation:
             self.message("Aguarde o disco ficar pronto.")
             return
@@ -992,6 +1347,60 @@ class Atlas(Window):
         self.transfer.finished.connect(self.end_copy)
         self.transfer.start()
 
+    def start_extract(self,locations,target,all_contents=False):
+        if self.operation:
+            self.message("Aguarde o disco ficar pronto.")
+            return
+        if self.transfer:
+            self.message("Há uma operação em andamento.")
+            return
+        if not locations:
+            return
+        target = Path(target)
+        if not target.is_dir():
+            self.message("Escolha uma pasta real existente como destino.")
+            return
+        self.progress.setRange(0,0)
+        self.phase.setText("Preparando a extração segura…")
+        self.copy_box.show()
+        self.progress.show()
+        self.cancel.show()
+        self.message("")
+        self.info.hide()
+        job = ArchiveExtract(locations, target, self, all_contents)
+        self.transfer = job
+        job.event.connect(self.copy_status)
+        job.finished.connect(self.end_copy)
+        job.start()
+
+    def start_archive_prepare(self, location, action, pane):
+        if self.operation:
+            self.message("Aguarde o disco ficar pronto.")
+            return
+        if self.transfer:
+            self.message("Há uma operação em andamento.")
+            return
+        self.progress.setRange(0,0)
+        self.phase.setText("Preparando arquivo…")
+        self.copy_box.show()
+        self.progress.show()
+        self.cancel.show()
+        self.message("")
+        self.info.hide()
+        job = ArchivePrepare(location, action, self, limit=OPEN_ARCHIVE_LIMIT)
+        job.pane = pane
+        self.transfer = job
+        job.event.connect(self.copy_status)
+        job.finished.connect(self.end_copy)
+        job.start()
+
+    def open_prepared(self, path):
+        if not os.path.isfile(path):
+            self.message("O arquivo temporário não está mais disponível.")
+            return
+        if not QDesktopServices.openUrl(QUrl.fromLocalFile(path)):
+            self.message("Nenhum aplicativo abriu o arquivo.")
+
     def copy_status(self,key,value):
         if key=="conflict":
             kind,source,target,ready,result = value
@@ -1008,7 +1417,15 @@ class Atlas(Window):
                 return
             stage,index,count,done,total = value
             percent = min(99,int(done*100/max(total,1)))
-            self.phase.setText(f"{stage}   ·   {index} de {count}   ·   {size_text(total//2)} no total   ·   {percent}%")
+            shown_total = total if getattr(self.transfer,"raw_total",False) else total//2
+            self.phase.setText(f"{stage}   ·   {index} de {count}   ·   {size_text(shown_total)} no total   ·   {percent}%")
+        elif key=="navigate":
+            job = self.transfer if getattr(self.transfer,"pane",None) is not None else self.sender()
+            pane = getattr(job,"pane",None)
+            if pane is not None:
+                pane.go(value)
+        elif key=="open_ready":
+            self.open_prepared(value)
         else:
             self.message(value)
 
@@ -1018,7 +1435,8 @@ class Atlas(Window):
             self.phase.setText("Cancelando…")
 
     def end_copy(self):
-        self.transfer.deleteLater()
+        if self.transfer is not None:
+            self.transfer.deleteLater()
         self.transfer = None
         self.copy_box.hide()
         self.info.setVisible(bool(self.info.text()))
@@ -1032,8 +1450,10 @@ class Atlas(Window):
             dialog = DetailsDialog(self,self.pane().selection() or [self.pane().path])
             dialog.setAttribute(Qt.WA_DeleteOnClose)
             dialog.open()
-        except (OSError,ValueError) as exc:
+        except (OSError, ValueError) as exc:
             self.message(explain(exc))
+        except Exception as exc:
+            self.message(str(exc) or "Não foi possível abrir os detalhes.")
 
     def places(self):
         for view in (self.sidebar,self.disks):
@@ -1046,6 +1466,9 @@ class Atlas(Window):
             menu.addAction(title,lambda:self.toggle_favorite(path))
 
     def favorite_current(self):
+        if is_virtual(self.pane().path):
+            self.message("Arquivos compactados não podem ser adicionados aos favoritos.")
+            return
         paths = self.pane().selection()
         path = paths[0] if len(paths)==1 and paths[0].is_dir() else self.pane().path
         self.toggle_favorite(path)
@@ -1058,6 +1481,9 @@ class Atlas(Window):
             self.build_side()
 
     def toggle_favorite(self,path):
+        if is_virtual(path):
+            self.message("Arquivos compactados não podem ser adicionados aos favoritos.")
+            return
         key = str(path)
         if key in self.standard:
             self.message("Esta pasta já está nos favoritos padrão.")
@@ -1258,7 +1684,8 @@ class Atlas(Window):
             self.purge_previews()
             points = dev.get("points",[]) if action=="poweroff" else [dev["mountpoint"]]
             for pane in self.findChildren(Pane):
-                if any(mp and pane.path.is_relative_to(mp) for mp in points):
+                base = real_directory(pane.path) if is_virtual(pane.path) else pane.path
+                if any(mp and base.is_relative_to(mp) for mp in points):
                     pane.go(Path.home())
             if action=="poweroff":
                 text = f"O dispositivo pode ser removido com segurança. {dev['name']}"
@@ -1278,16 +1705,20 @@ class Atlas(Window):
 
     def closeEvent(self,event):
         if self.transfer or self.operation:
-            self.message("Aguarde a operação ou cancele a cópia antes de fechar.")
+            self.message("Aguarde a operação ou cancele antes de fechar.")
             event.ignore()
             return
         if self.scanner.state()!=QProcess.NotRunning:
             self.scanner.kill()
             self.scanner.waitForFinished(500)
+        for pane in self.findChildren(Pane):
+            pane.virtual.stop()
+            pane.large.stop()
         self.previews.clear()
         self.silica_preview.clear()
         self.silica_preview.pool.waitForDone()
         self.previews.pool.waitForDone()
+        vfs.cleanup()
         super().closeEvent(event)
 
 

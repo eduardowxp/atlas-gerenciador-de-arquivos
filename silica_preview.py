@@ -32,18 +32,92 @@ def placement(area, point, size, expanded):
     return box
 
 
+PREVIEW_LIMITS = {
+    "photo": 64 << 20, "pdf": 64 << 20, "video": 128 << 20,
+    "music": 32 << 20, "archive": 32 << 20, "document": 32 << 20,
+    "sheet": 32 << 20, "slides": 32 << 20, "book": 32 << 20,
+    "package": 32 << 20,
+}
+PREVIEW_DEFAULT_LIMIT = 4 << 20
+
+
 class Load(QRunnable):
-    def __init__(self, controller, path, token):
+    def __init__(self, controller, path, token, location=None):
         super().__init__()
         self.controller, self.path, self.token = controller, path, token
+        self.location = location
 
     def run(self):
         try:
             self.load()
-        except (OSError, ValueError, OverflowError):
-            self.controller.ready.emit(self.token,None)
+        except Exception:
+            self.controller.ready.emit(self.token, None)
+
+    def virtual_load(self):
+        from pathlib import Path
+        import vfs
+        provider = vfs.provider_for(self.location)
+        info = provider.inspect(self.location)
+        if info.get("node_kind") != "file" or self.token.is_set():
+            self.controller.ready.emit(self.token, None)
+            return
+        cache = self.controller.cache
+        name = info["name"]
+        kind = family(name)
+        size = info.get("size")
+        mtime = info.get("mtime_value")
+        key = (self.path, info.get("identity"), tuple(self.location.layers),
+               self.location.parts, size, mtime)
+        saved = cache.get(key)
+        data, image = {}, QImage()
+        accepted = ("photo", "video", "pdf", "music", "text", "code", "markdown",
+                    "config", "data", "file", "script", "archive", "document",
+                    "sheet", "slides", "book", "package")
+        if saved:
+            data, image = saved
+        elif kind in accepted:
+            if self.token.is_set():
+                return
+            limit = PREVIEW_LIMITS.get(kind, PREVIEW_DEFAULT_LIMIT)
+            if info.get("encrypted"):
+                data["detail"] = "Protegido por senha"
+            elif size is not None and size > limit:
+                data["detail"] = "Arquivo grande demais para prévia"
+            else:
+                self.controller.loading.emit(self.token, key)
+                temporary = None
+                try:
+                    temporary, _ = provider.extract_to_temp(
+                        self.location, limit=limit, stop=self.token,
+                        suffix=Path(name).suffix[:16])
+                    data, image = read_preview(str(temporary), kind, 768, self.token)
+                except Exception as error:
+                    data["detail"] = str(error) or "Prévia indisponível"
+                finally:
+                    if temporary is not None:
+                        try:
+                            temporary.unlink()
+                        except OSError:
+                            pass
+        if not data and image.isNull():
+            data["detail"] = "Somente informações"
+        if self.token.is_set():
+            return
+        if not saved and not image.isNull():
+            cache.put(key, data, image, self.token)
+        length = size_text(size or 0)
+        date = ""
+        if mtime is not None:
+            try:
+                date = datetime.fromtimestamp(mtime).strftime("%d/%m/%Y  %H:%M")
+            except (ValueError, OverflowError, OSError):
+                date = ""
+        self.controller.ready.emit(self.token, (data, image, length, date))
 
     def load(self):
+        if self.location is not None:
+            self.virtual_load()
+            return
         info = os.lstat(self.path)
         if not stat.S_ISREG(info.st_mode) or self.token.is_set():
             self.controller.ready.emit(self.token,None)
@@ -213,6 +287,7 @@ class SilicaPreview(QObject):
         self.delay = max(200,min(3000,owner.preferences.value("preview/delay",200,type=int)))
         self.token = None
         self.path = self.view = None
+        self.location = self.watch = None
         self.expanded = False
         self.loading.connect(self.placeholder)
         self.ready.connect(self.loaded)
@@ -245,13 +320,15 @@ class SilicaPreview(QObject):
         self.stop_pending()
         self.expire.stop()
         self.popup.dismiss()
-        self.path = self.view = None
+        self.path = self.view = self.location = self.watch = None
         self.expanded = False
 
     def changed(self,path):
-        self.cache.remove(path)
-        if self.path == path:
+        if path == self.watch or path == self.path:
+            self.cache.remove(self.path)
             self.cancel()
+        else:
+            self.cache.remove(path)
 
     def clear(self):
         self.cancel()
@@ -306,6 +383,7 @@ class SilicaPreview(QObject):
             self.cancel()
             return
         path = model.filePath(index)
+        location = model.location(index) if hasattr(model, "location") else None
         point = QCursor.pos()
         if self.path == path and self.view is view and self.expanded == expanded:
             if self.timer.isActive() and (point-self.anchor).manhattanLength() >= 5:
@@ -317,6 +395,8 @@ class SilicaPreview(QObject):
             self.expire.start()
         self.anchor = point
         self.path,self.view,self.expanded = path,view,expanded
+        self.location = location
+        self.watch = str(location.source) if location is not None else path
         if expanded:
             self.start()
         else:
@@ -338,8 +418,10 @@ class SilicaPreview(QObject):
             self.cancel()
             return
         self.token = threading.Event()
-        self.watcher.addPath(self.path)
-        self.pool.start(Load(self,self.path,self.token))
+        watch = self.watch or self.path
+        if os.path.exists(watch) and watch not in self.watcher.files():
+            self.watcher.addPath(watch)
+        self.pool.start(Load(self, self.path, self.token, self.location))
 
     def placeholder(self,token,key):
         # QIcon fica na thread gráfica. Só consulte a grade após validar
@@ -347,7 +429,10 @@ class SilicaPreview(QObject):
         if token is not self.token or not self.valid():
             return
         thumb = self.view.model().cache.get(key)
-        image = thumb.pixmap(208,172).toImage() if thumb else QImage()
+        if isinstance(thumb, tuple):
+            image = thumb[1]
+        else:
+            image = thumb.pixmap(208,172).toImage() if thumb else QImage()
         point = self.owner.frameGeometry().center() if self.expanded else QCursor.pos()
         self.expire.stop()
         self.popup.display(self.path,({"detail":"Carregando…"},image,"",""),self.expanded,point)

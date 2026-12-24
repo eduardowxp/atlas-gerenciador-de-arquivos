@@ -211,22 +211,41 @@ class Previews(QObject):
 
 
 
+THUMB_LIMIT = 64 << 20
+
+
 class Preview(QRunnable):
-    def __init__(self, key, events):
+    def __init__(self, key, events, location=None):
         super().__init__()
         self.key, self.events = key, events
+        self.location = location
         self.generation = events.generation
         self.abort = events.abort
 
     def run(self):
         path = self.key[0]
         image = QImage()
+        temporary = None
         try:
+            source = path
+            if self.location is not None:
+                import vfs
+                provider = vfs.provider_for(self.location)
+                temporary, _ = provider.extract_to_temp(
+                    self.location, limit=THUMB_LIMIT, stop=self.abort,
+                    suffix=Path(path).suffix[:16])
+                source = str(temporary)
             ext = Path(path).suffix.lower()[1:]
             kind = "video" if ext in VIDEOS else "pdf" if ext=="pdf" else "photo"
-            _,image = read_preview(path,kind,144,self.abort)
-        except OSError:
+            _,image = read_preview(source,kind,144,self.abort)
+        except Exception:
             pass
+        finally:
+            if temporary is not None:
+                try:
+                    temporary.unlink()
+                except OSError:
+                    pass
         if not self.abort.is_set():
             self.events.ready.emit(self.key, image, self.generation)
 

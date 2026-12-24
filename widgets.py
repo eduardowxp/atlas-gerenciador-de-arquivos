@@ -7,6 +7,11 @@ from PySide6.QtWidgets import (QAbstractItemView, QDialog, QFileSystemModel, QHB
     QListView, QListWidget, QListWidgetItem, QTreeView, QWidget)
 from silica4 import drag_preview, Button, Field, Confirm, label
 from artwork import folder, COLORS
+import archive_extract
+import archives
+from operations import Cancelled
+from vfs import (VIRTUAL_MIME, decode_locations, encode_locations, is_virtual,
+                 location_for_index, real_directory)
 
 
 class Directories(QFileSystemModel):
@@ -23,11 +28,24 @@ class Directories(QFileSystemModel):
 
 
 class Destination(Confirm):
-    def __init__(self, owner, moving=False):
+    def __init__(self, owner, moving=False, extraction=False):
         other = owner.other()
-        initial = (other or owner.pane()).path
-        super().__init__(owner, "Mover no mesmo volume" if moving else "Cópia segura",
-                         "Escolha a pasta de destino.", "Mover aqui" if moving else "Copiar aqui")
+        if extraction:
+            if other and not is_virtual(other.path):
+                initial = other.path
+            else:
+                initial = real_directory(owner.pane().path)
+            title, lead, action = ("Extrair arquivos compactados",
+                                   "Escolha a pasta real de destino para a extração.",
+                                   "Extrair aqui")
+        else:
+            initial = (other or owner.pane()).path
+            if is_virtual(initial):
+                initial = real_directory(initial)
+            title = "Mover no mesmo volume" if moving else "Cópia segura"
+            lead = "Escolha a pasta de destino."
+            action = "Mover aqui" if moving else "Copiar aqui"
+        super().__init__(owner, title, lead, action)
         self.resize(700,490)
         self.path = initial
         self.location = Field("Caminho de destino")
@@ -42,7 +60,10 @@ class Destination(Confirm):
         self.places.setFixedWidth(182)
         self.places.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         if other:
-            self.add_place("Outro painel",other.path)
+            other_path = other.path
+            if is_virtual(other_path):
+                other_path = real_directory(other_path)
+            self.add_place("Outro painel", other_path)
         for item in owner.places():
             data = item.data(Qt.UserRole)
             path = data.get("mountpoint") if isinstance(data,dict) else data
@@ -85,6 +106,9 @@ class Destination(Confirm):
         self.go(Path(self.location.text()).expanduser())
 
     def go(self,path):
+        if is_virtual(path):
+            self.hint.setText("Escolha uma pasta real como destino da operação.")
+            return False
         if not path.is_absolute():
             path = self.path/path
         if not path.is_dir() or not os.access(path,os.R_OK|os.X_OK):
@@ -120,7 +144,23 @@ class FileDrag:
         if not paths:
             return
         mime = QMimeData()
-        mime.setUrls([QUrl.fromLocalFile(str(path)) for path in paths])
+        virtual = [path for path in paths if is_virtual(path)]
+        if virtual:
+            try:
+                prepared = archive_extract.prepare_drag(virtual)
+            except archives.ArchiveError as error:
+                self.pane.owner.message(str(error))
+                return
+            except Cancelled:
+                self.pane.owner.message("Preparação do arraste cancelada.")
+                return
+            except (OSError, ValueError) as error:
+                self.pane.owner.message(str(error) or "Não foi possível preparar o arraste.")
+                return
+            mime.setUrls([QUrl.fromLocalFile(str(path)) for path in prepared])
+            mime.setData(VIRTUAL_MIME, encode_locations(virtual))
+        else:
+            mime.setUrls([QUrl.fromLocalFile(str(path)) for path in paths])
         drag = QDrag(self)
         drag.setMimeData(mime)
         icon = self.model().by_path(str(paths[0])).data(Qt.DecorationRole)
@@ -131,12 +171,19 @@ class FileDrag:
         drag.deleteLater()
 
     def destination(self,event):
+        if is_virtual(self.pane.path):
+            return None
         idx = self.indexAt(event.position().toPoint())
         if idx.isValid() and self.model().isDir(idx):
-            return Path(self.model().filePath(idx))
+            location = location_for_index(self.model(), idx)
+            if not is_virtual(location):
+                return location
+            return None
         return self.pane.path
 
     def valid(self,event):
+        if is_virtual(self.pane.path):
+            return False
         urls = event.mimeData().urls()
         return (bool(urls) and all(u.isLocalFile() and not u.host() for u in urls)
                 and bool(event.possibleActions() & Qt.CopyAction))
@@ -152,7 +199,9 @@ class FileDrag:
         self.dragEnterEvent(event)
         if event.isAccepted():
             verb = "Mover" if event.modifiers() & Qt.ShiftModifier else "Copiar e verificar"
-            self.pane.owner.message(f"{verb} em {self.destination(event)}")
+            target = self.destination(event)
+            if target is not None:
+                self.pane.owner.message(f"{verb} em {target}")
 
     def dragLeaveEvent(self,event):
         self.pane.owner.message("")
@@ -162,13 +211,24 @@ class FileDrag:
         if not self.valid(event):
             event.ignore()
             return
-        paths = [Path(url.toLocalFile()) for url in event.mimeData().urls()]
-        target = self.destination(event)
         owner = self.pane.owner
+        target = self.destination(event)
+        if target is None or is_virtual(target):
+            event.ignore()
+            return
         self.pane.activate()
         # Never ask the source application to remove files after a queued copy.
         event.setDropAction(Qt.CopyAction)
         event.accept()
+        if event.mimeData().hasFormat(VIRTUAL_MIME):
+            raw_virtual = bytes(event.mimeData().data(VIRTUAL_MIME))
+            locations = decode_locations(raw_virtual)
+            if locations:
+                owner.start_extract(locations, Path(target), False)
+            else:
+                owner.message("Os itens virtuais arrastados não são mais válidos.")
+            return
+        paths = [Path(url.toLocalFile()) for url in event.mimeData().urls()]
         if event.modifiers() & Qt.ShiftModifier:
             if isinstance(event.source(),FileDrag):
                 owner.move_to(paths,target)
