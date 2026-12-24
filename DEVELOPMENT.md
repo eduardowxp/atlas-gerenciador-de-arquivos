@@ -1,5 +1,30 @@
 # Desenvolvimento do Atlas
 
+## 2026-12-24 · OpenCode · Experimento visual (aguardando aprovação)
+
+### Objetivo
+Experimentar um modo escuro monocromático no Sílica 4.0 e validá-lo no Atlas, sem alterar o modo claro nem funcionalidades. O tema permanece experimental até aprovação explícita; só então será registrado como modo escuro oficial.
+
+### Alterações realizadas
+- Em `/media/andb/dados/0projetos/estetica1/silica-4.0/silica4/palette.py`, as cores do modo escuro foram centralizadas em `Dark`, com `MonoDark` (experimento) e `LegacyDark` (valores anteriores) selecionados por `EXPERIMENTAL_DARK`. A paleta experimental usa `#080808`, `#101010`, `#161616`, `#202020`, `#2B2B2B`, `#292929`, `#E5E5E5` e `#969696`, além de cinzas derivados e cores semânticas para erro, alerta, confirmação e perigo.
+- `silica4/__init__.py`, `components.py`, `surface.py`, `grid.py`, `motion.py`, `controls.py`, `glass.py`, `fileicons.py` e `vault.py` passaram a consumir os tokens do tema escuro em estilos, superfícies, reflexos, foco, seleção, menus, ícones e estados. Ardósia e Grafite no escuro são neutros; Malva e Verde continuam disponíveis como cores de destaque escolhidas pelo usuário. O modo claro mantém os valores e caminhos anteriores.
+- No Atlas, `atlas.py`, `artwork.py` e `widgets.py` usam os novos tokens do Sílica apenas nos ramos escuros (texto secundário, bordas, fundo de seleção, zebra da lista detalhada e ícones de símbolo), eliminando cinzas azulados residuais.
+
+### Arquivos afetados
+- Externos ao repositório do Atlas: `silica-4.0/silica4/palette.py`, `__init__.py`, `components.py`, `surface.py`, `grid.py`, `motion.py`, `controls.py`, `glass.py`, `fileicons.py`, `vault.py`. O diretório do Sílica não é um repositório Git; a reversão do experimento pode ser feita com `EXPERIMENTAL_DARK = False` em `palette.py` ou restaurando a paleta anterior.
+- Atlas: `atlas.py`, `artwork.py`, `widgets.py`, `DEVELOPMENT.md`.
+- `AGENTS.md` não foi alterado por esta etapa.
+
+### Testes executados
+- Sílica 4.0: `QT_QPA_PLATFORM=offscreen .venv/bin/python -m unittest -q` — 27 testes OK.
+- Atlas: `QT_QPA_PLATFORM=offscreen .venv/bin/python -m unittest -q` — 82 testes OK.
+- Capturas offscreen do Sílica (serviços, formulário, aparência, arquivos) e do Atlas (grade, menu, confirmação) conferidas visualmente; contraste calculado: texto principal ≥14:1 sobre superfícies, texto secundário ≥6:1, cores semânticas ≥9:1 sobre `#161616`, botão primário ≥7:1.
+
+### Limitações e próximos passos
+- Experimento pendente de aprovação do usuário; não foi declarado como modo escuro oficial do Sílica 4.0.
+- A paleta do modo claro não foi redesenhada; apenas foi preservada.
+- Se aprovado, promover os tokens experimentais a modo escuro oficial e registrar a decisão na documentação do Sílica 4.0.
+
 ## 2026-12-24 · OpenCode
 
 ### Objetivo

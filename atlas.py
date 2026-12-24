@@ -816,11 +816,11 @@ class Atlas(Window):
         self.update()
 
     def extra_style(self):
-        rgb = "32,56,65" if self.light else "232,232,235"
+        rgb = "32,56,65" if self.light else Dark.control_rgb
         ink = "#263e4c" if self.light else Dark.text
-        soft = "#516671" if self.light else "#abbac5"
+        soft = "#516671" if self.light else Dark.muted
         selection = "rgba(65,123,162,38)" if self.light else Dark.accent
-        edge = "rgba(65,123,162,98)" if self.light else "rgba(224,229,235,22)"
+        edge = "rgba(65,123,162,98)" if self.light else Dark.border
         tab = f"rgba({rgb},23)" if self.light else Dark.accent
         return f"""
         QTabWidget::pane, QListView, QTreeView, QStackedWidget, QHeaderView {{border:none;outline:none}}

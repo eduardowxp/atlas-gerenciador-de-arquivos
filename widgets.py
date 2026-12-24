@@ -5,7 +5,7 @@ from PySide6.QtCore import QPoint, QDir, QMimeData, QSize, Qt, QUrl, QTimer
 from PySide6.QtGui import QColor, QDrag, QPainter
 from PySide6.QtWidgets import (QAbstractItemView, QDialog, QFileSystemModel, QHBoxLayout,
     QListView, QListWidget, QListWidgetItem, QTreeView, QWidget)
-from silica4 import drag_preview, Button, Field, Confirm, label
+from silica4 import Dark, drag_preview, Button, Field, Confirm, label
 from artwork import folder, COLORS
 import archive_extract
 import archives
@@ -247,7 +247,11 @@ class Details(FileDrag,QTreeView):
         # Uma faixa contínua sob todas as colunas, inclusive ao rolar na horizontal.
         if index.row() % 2 == 0 and not self.selectionModel().isSelected(index):
             light = option.palette.text().color().lightness() < 128
-            color = QColor(54,91,112,23) if light else QColor(224,229,235,11)
+            if light:
+                color = QColor(54,91,112,23)
+            else:
+                color = QColor(Dark.text)
+                color.setAlpha(11)
             painter.save()
             painter.setRenderHint(QPainter.Antialiasing)
             painter.setPen(Qt.NoPen)

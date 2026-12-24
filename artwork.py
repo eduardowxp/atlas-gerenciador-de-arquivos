@@ -4,7 +4,7 @@ import os
 import hashlib
 from functools import lru_cache
 from PySide6.QtCore import QStandardPaths, QMimeDatabase
-from silica4 import file_icon, framed_preview
+from silica4 import Dark, file_icon, framed_preview
 from collections import OrderedDict
 import threading
 from preview_data import read_preview
@@ -41,7 +41,7 @@ PATHS = {
 
 
 def symbol(key, light):
-    ink = "#344e5b" if light else "#d4dee6"
+    ink = "#344e5b" if light else Dark.text
     svg = f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="none" stroke="{ink}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="{PATHS[key]}"/></svg>'
     pix = QPixmap(48, 48)
     pix.fill(Qt.transparent)
