@@ -7,36 +7,62 @@ Implementar navegação e extração segura de arquivos compactados como pastas 
 
 ### Etapas concluídas
 
-#### Camada virtual, leitura e extração segura (núcleo)
-- Criada a camada independente de Qt `vfs.py`: `VirtualPath` distingue locais virtuais de `pathlib.Path`, registra provedores por esquema e converte caminhos virtuais de/para a barra de endereços (`fonte.zip!/camada/interno`).
-- Criado `archives.py`:
+#### 1–2. Camada virtual, leitura e extração segura (núcleo) · commit `52b7ec5`
+- `vfs.py`: `VirtualPath` distingue locais virtuais de `pathlib.Path`, registra provedores por esquema e converte caminhos virtuais de/para a barra de endereços (`fonte.zip!/camada/interno`). Inclui MIME próprio para arraste/colagem, `open_location`, `parent_location`, `real_directory` e limpeza de provedores.
+- `archives.py`:
   - detecção por assinatura de conteúdo (não apenas extensão), preservando contêineres de documentos (DOCX, ODF, EPUB, APK etc.) para os aplicativos padrão;
   - backend ZIP/TAR pela biblioteca padrão, com identidade própria para entradas duplicadas e nomes normalizados/seguros;
   - backend 7Z/RAR via `libarchive.so.13` com `ctypes`, carregado sob demanda e com mensagem clara quando ausente;
   - catálogo em árvore com limite de entradas/profundidade, proteção contra Zip Slip, caminhos absolutos, letras de unidade e NUL;
   - cache por identidade do arquivo (dispositivo, inode, tamanho, mtime/ctime), invalidado quando o original muda ou por `invalidate()`;
   - leitura em fluxo por blocos, limites de tamanho/descompressão e teto de descompressão ao listar TAR comprimido;
-  - arquivos compactados aninhados materializados em diretório temporário privado (0700/0600), com limpeza no encerramento e de diretórios antigos;
-  - propriedades sem extração completa (tamanho original, compactado e taxa quando disponível).
-- Criado `archive_extract.py`: extração seletiva ou total com descritores de diretório e `O_NOFOLLOW`, publicação atômica sem sobrescrita (`renameat2` com `RENAME_NOREPLACE`/`RENAME_EXCHANGE`), tratamento de conflitos (substituir/mesclar/manter ambos/ignorar), progresso e cancelamento, orçamento total e pré-verificação de espaço; links simbólicos/arquivos especiais são ignorados com aviso e nunca criados; permissões de execução não são preservadas.
+  - compactados aninhados materializados em diretório temporário privado (0700/0600), com limpeza no encerramento e de diretórios antigos;
+  - propriedades sem extração completa (tamanho original, compactado e taxa quando disponível);
+  - `ArchiveProvider` com `listdir`/`listdir_force`/`index`/`inspect`/`entry_format`/`nested_location`/`extract_to_temp`/`open_stream`/`cleanup`.
+- `archive_extract.py`: extração seletiva ou total com descritores de diretório e `O_NOFOLLOW`, publicação atômica sem sobrescrita (`renameat2` com `RENAME_NOREPLACE`/`RENAME_EXCHANGE`), conflitos (substituir/manter ambos/mesclar/ignorar), progresso e cancelamento, orçamento total e pré-verificação de espaço; links simbólicos/arquivos especiais são ignorados com aviso e nunca criados; permissões de execução não são preservadas.
+
+#### 3–5. Interface, busca, prévia e formatos adicionais
+- `archive_model.py`: `VirtualFiles` carrega diretórios em `QThreadPool`, atualiza por observador com atraso, ordena pastas primeiro com ordenação natural, respeita ocultos, fornece `node`/`location`/`fileInfo`/`by_path` e miniaturas virtuais via cache de prévias.
+- `atlas.py`: `Pane` alterna entre `Files`, `LargeFiles` e `VirtualFiles`; histórico, abas, divisão, barra de endereços e retorno ao diretório real aceitam locais mistos. Duplo clique reconhece compactados por `vfs.open_location`, abre camadas aninhadas e arquivos externos por cópia temporária segura com confirmação para executáveis. Ações de escrita são bloqueadas com mensagens em português. Menu e opções virtuais oferecem apenas ações compatíveis. Extração selecionada/total, cópia/colagem virtual, arraste, detalhes, busca (Ctrl+F), atualização (F5) e falhas de leitura com reversão de histórico foram integrados.
+- `archive_tasks.py`: threads `ArchiveExtract` e `ArchivePrepare` para extração com conflitos/cancelamento e preparação/abertura segura sem bloquear a interface.
+- `archive_search.py`: pesquisa por nome/pasta na camada atual em segundo plano, com limite de 1.000 resultados e seleção/navegação pelo item escolhido.
+- `silica_preview.py`: prévia de arquivos virtuais com extração temporária limitada, remoção imediata e chave de cache por identidade do compactado/camada/item/tamanho/modificação.
+- `artwork.py`: miniaturas da grade para itens virtuais (imagens/PDF/vídeos até 64 MiB) extraem temporariamente o item e usam o mesmo leitor isolado; temporários removidos ao final.
+- `details.py`: propriedades de item, pasta e seleção virtual com tamanhos, taxa, tipo, permissões, vínculo, senha e contagem de entradas inseguras ignoradas.
+- `widgets.py`: destino inicial real para extração, arraste/colagem de seleções virtuais, recusa de soltar em painel virtual e bloqueio de links no destino.
+
+#### 6. Endurecimento, testes e documentação
+- Limites de descompressão aplicados também na detecção e listagem; verificação de identidade do compactado durante extração; defesa contra links no destino coberta por teste.
+- Escapes de `!/` e barras invertidas na barra de endereços corrigidos, preservando caminhos reais existentes com `!`.
+- Testes formais de interface adicionados em `test_archive_ui.py`; novos testes de núcleo para compactado alterado durante extração e ataque de links no destino.
+- Documentação criada em `docs/arquivos-compactados.md` e resumida no `README.md`.
 
 ### Decisões técnicas
 - Locais reais continuam sendo `pathlib.Path`; locais virtuais são `VirtualPath`, evitando confundir caminhos de arquivos compactados com caminhos do sistema.
-- O núcleo não importa Qt, permitindo testes diretos e reutilização por futuros provedores (SFTP, ISO, remotos).
+- O núcleo (`vfs.py`, `archives.py`, `archive_extract.py`) não importa Qt, permitindo testes diretos e reutilização por futuros provedores (SFTP, ISO, remotos).
 - O formato é validado pelo conteúdo; extensões conhecidas de documentos que usam ZIP não abrem automaticamente como arquivo compactado.
 - O diretório temporário privativo usa `XDG_RUNTIME_DIR/atlas-archives` quando disponível, com fallback para o diretório temporário do sistema.
+- A interface usa `vfs.provider_for` para listagem, busca, inspeção, preparação e extração virtual, mantendo o código específico de compactados concentrado no provedor e nos módulos de apoio.
+- O arraste virtual é materializado de forma síncrona para preservar o contrato existente de `QDrag.exec`, com teto de 256 MiB e mensagem orientando extrair seleções maiores.
+- Senhas não são solicitadas: entradas criptografadas são identificadas e recusadas com mensagem clara.
 
 ### Arquivos afetados
-- `vfs.py` (novo)
-- `archives.py` (novo)
-- `archive_extract.py` (novo)
-- `test_archives.py` (novo)
-- `DEVELOPMENT.md` (novo)
+- Novos: `vfs.py`, `archives.py`, `archive_extract.py`, `archive_model.py`, `archive_tasks.py`, `archive_search.py`, `test_archives.py`, `test_archive_ui.py`, `docs/arquivos-compactados.md`, `DEVELOPMENT.md`.
+- Modificados: `atlas.py`, `artwork.py`, `details.py`, `silica_preview.py`, `widgets.py`, `README.md`.
+- Não modificado por esta tarefa (alteração pré-existente preservada): `AGENTS.md`.
 
 ### Testes executados
-- `QT_QPA_PLATFORM=offscreen .venv/bin/python -m unittest -v test_archives` — 11 testes OK.
+- `QT_QPA_PLATFORM=offscreen .venv/bin/python -m unittest -q` — 82 testes OK (~25 s), incluindo 12 testes de núcleo, 8 de interface de compactados e a suíte de regressão existente.
 
-### Pendências e próximos passos
-- Integrar modelo virtual `archive_model.py` à navegação do `Pane`/`Atlas`.
-- Extração, abertura externa segura, cópia/colagem, arraste, detalhes, prévia e pesquisa na interface.
-- Testes de interface, documentação em `docs/arquivos-compactados.md` e validação completa da suíte.
+### Problemas conhecidos, riscos e limitações
+- Sem suporte a escrita/edição dentro de compactados, por decisão de projeto.
+- Sem diálogo de senha; apenas detecção e aviso.
+- Amostra RAR não foi gerada/validada localmente; o backend usa libarchive com RAR5 quando presente no sistema.
+- Previews/miniaturas virtuais extraem temporariamente o item completo antes de ler (com limite de tamanho); não há leitura parcial de imagem/PDF/vídeo.
+- Alguns formatos externos podem omitir tamanho compactado por entrada, exibindo taxa como indisponível.
+- Arraste virtual bloqueia a interface durante a cópia temporária da seleção (limitada a 256 MiB).
+
+### Próximos passos sugeridos
+- Validar RAR com amostras reais em máquina com libarchive completo.
+- Avaliar suporte opcional a senha e leitura parcial de mídias grandes em prévias virtuais.
+- Considerar materialização assíncrona do arraste mantendo compatibilidade com o teste/contrato de `QDrag`.

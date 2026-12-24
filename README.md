@@ -10,7 +10,8 @@ Abra pelo menu ou execute `~/.local/bin/atlas` com um caminho opcional.
 | Ctrl+T / Ctrl+W | Nova aba / fechar aba |
 | F3 | Dividir ou reunir mantendo o painel ativo |
 | Ctrl+1 / Ctrl+2 | Miniaturas / lista |
-| Ctrl+L | Editar caminho |
+| Ctrl+L | Editar caminho (real ou virtual) |
+| Ctrl+F | Pesquisar no arquivo compactado aberto |
 | Alt+← / Alt+→ / Alt+↑ | Voltar / avançar / subir |
 | Ctrl+H | Mostrar ou ocultar arquivos ocultos |
 | Ctrl+Shift+N / F2 | Criar pasta / renomear |
@@ -24,17 +25,23 @@ O menu de contexto permite escolher uma cor de pasta, copiar para outro painel o
 
 Ao abrir uma pasta com mais de 1.024 entradas, incluindo as ocultas, o Atlas lê e ordena os nomes em segundo plano. O rodapé indica o carregamento. Nessas pastas, a transição de entrada é dispensada. A troca de diretório cancela a leitura anterior. A lista acompanha inclusões e remoções, preservando a seleção por nome. Use F5 para solicitar uma nova leitura se o volume não notificar mudanças.
 
+## Arquivos compactados
+
+Abra ZIP, TAR, TAR.GZ, TAR.XZ, TAR.BZ2, 7Z ou RAR como pastas virtuais somente leitura. A navegação usa abas, painéis, histórico, barra de endereços (`arquivo.zip!/pasta/item`), busca (Ctrl+F), detalhes, prévia e miniaturas. Voltar ao diretório real pelo botão Subir ou Alt+↑. 7Z e RAR dependem de `libarchive.so.13`; a detecção usa o conteúdo e preserva documentos ZIP como DOCX, XLSX, ODT e EPUB.
+
+Selecione itens para copiar/colar em pastas reais, extrair a seleção ou todo o arquivo, arrastar para outro destino (até 256 MiB) ou abrir externamente com confirmação para executáveis. Conflitos usam o mesmo diálogo de substituir/manter ambos/mesclar/ignorar. A extração é atômica, com progresso e cancelamento, limites de tamanho/proporção e proteção contra travessia de caminho, links e arquivos especiais. Compactados aninhados são abertos sob demanda em cópias temporárias privadas. Senhas ainda não são solicitadas; entradas protegidas exibem aviso. Consulte [docs/arquivos-compactados.md](docs/arquivos-compactados.md).
+
 ## Silica Preview
 
 Passe o cursor sobre um arquivo por 200 ms na grade ou lista (padrão). Com a prévia aberta, a troca leva 80 ms de espera após estabilizar o ponteiro. A entrada dura 80 ms. O Atlas reutiliza a miniatura disponível enquanto carrega a imagem maior em segundo plano. A janela aparece junto ao ponteiro, sem capturar o foco ou cliques. Espaço amplia a prévia visível ou mostra a seleção atual. Espaço ou Esc fecha. O tamanho máximo é 328 × 272 px ao passar o mouse e 720 × 540 px ao ampliar, limitado à área útil da tela.
 
 Em **Opções → Silica Preview…** ative ou desative o recurso, mantenha apenas o teclado ou escolha o atraso de 200 a 3000 ms. A preferência **Mostrar miniaturas** continua controlando somente os ícones da grade e da lista. **Limpar miniaturas da memória** limpa os dois caches e fecha a prévia.
 
-- Imagens raster mostram uma prévia proporcional e as dimensões. PDF mostra a primeira página, vídeo mostra um fotograma e áudio pode exibir a duração. Texto e código aparecem como texto simples, sem interpretar marcação. ZIP mostra nomes sem extração. Pacotes de documentos compatíveis mostram a contagem de entradas.
+- Imagens raster mostram uma prévia proporcional e as dimensões. PDF mostra a primeira página, vídeo mostra um fotograma e áudio pode exibir a duração. Texto e código aparecem como texto simples, sem interpretar marcação. ZIP mostra nomes sem extração. Pacotes de documentos compatíveis mostram a contagem de entradas. Arquivos dentro de compactados também podem ser pré-visualizados: o item é copiado para um temporário privado com limite próprio e removido ao final.
 - Pastas e links não disparam o visor. Executáveis, formatos incompatíveis e arquivos acima dos limites ficam com ícone e informações básicas. Nenhum aplicativo associado é aberto.
 - O leitor usa o Python do sistema em processo separado com libseccomp2, sem criação de sockets. Instale python3-pil para imagens, poppler-utils para PDF, ffmpegthumbnailer para vídeo e python3-mutagen para áudio. Mantenha os decodificadores atualizados. Os limites de recursos não substituem o isolamento completo do sistema operacional.
 - O limite por leitor é 384 MiB de espaço virtual, 3 s de CPU e 4 s de espera para o grupo de processos. Há um leitor de prévia e até dois para a grade. Limites de entrada em MiB: 64 para imagem/PDF, 512 para vídeo, 128 para áudio e 32 para ZIP. O leitor de texto examina os primeiros 8 KiB. Imagens acima de 32 megapixels são recusadas.
-- A prévia usa até 24 MiB de pixels em memória e a grade até 20 MiB de miniaturas. O Atlas não cria um cache persistente de prévias. Trechos de texto não entram no cache. A identidade do arquivo e as datas de alteração invalidam os resultados antigos.
+- A prévia usa até 24 MiB de pixels em memória e a grade até 20 MiB de miniaturas. O Atlas não cria um cache persistente de prévias. Trechos de texto não entram no cache. A identidade do arquivo compactado, do item e as datas de alteração invalidam os resultados antigos; miniaturas virtuais extraem temporariamente apenas imagens/PDF/vídeos de até 64 MiB.
 
 ## Arrastar e escolher o destino
 
