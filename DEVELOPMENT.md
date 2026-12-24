@@ -20,6 +20,12 @@ Experimentar um modo escuro monocromático no Sílica 4.0 e validá-lo no Atlas,
 - Atlas: `QT_QPA_PLATFORM=offscreen .venv/bin/python -m unittest -q` — 82 testes OK.
 - Capturas offscreen do Sílica (serviços, formulário, aparência, arquivos) e do Atlas (grade, menu, confirmação) conferidas visualmente; contraste calculado: texto principal ≥14:1 sobre superfícies, texto secundário ≥6:1, cores semânticas ≥9:1 sobre `#161616`, botão primário ≥7:1.
 
+### Ajuste visual após teste em wallpapers escuros
+- Contorno externo da janela mais visível: novos tokens `Dark.outline` (`#484848`) e `Dark.outline_dim` (`#323232`) no gradiente do vidro, com traço de 1,25 px apenas no modo escuro.
+- Painel principal ajustado de `#161616` para `#121212`; menus, diálogos e controles elevados usam `Dark.elevated` (`#161616`) para manter a hierarquia.
+- Sombra externa do modo escuro refeita em 20 faixas graduais sobrepostas, com queda suave de opacidade e deslocamento inferior discreto, preservando os cantos transparentes e a geometria da janela.
+- Validação adicional por composição offscreen sobre fundos escuro, médio e claro; alfa da sombra varia suavemente de 1 a 63 até a borda. Testes: Sílica 27 OK, Atlas 82 OK.
+
 ### Limitações e próximos passos
 - Experimento pendente de aprovação do usuário; não foi declarado como modo escuro oficial do Sílica 4.0.
 - A paleta do modo claro não foi redesenhada; apenas foi preservada.
