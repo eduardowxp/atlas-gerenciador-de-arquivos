@@ -15,6 +15,7 @@ from artwork import family, named_icon
 from details import size_text
 from operations import identity
 from preview_data import ImageCache, read_preview
+from file_safety import risky_executable_path
 
 
 def placement(area, point, size, expanded):
@@ -118,16 +119,17 @@ class Load(QRunnable):
         if self.location is not None:
             self.virtual_load()
             return
+        path = Path(self.path)
         info = os.lstat(self.path)
         if not stat.S_ISREG(info.st_mode) or self.token.is_set():
             self.controller.ready.emit(self.token,None)
             return
         key = (self.path,identity(info))
         cache = self.controller.cache
-        kind = family(Path(self.path).name)
+        kind = family(path.name)
         saved = None
         data, image = {}, QImage()
-        if info.st_mode & 0o111:
+        if info.st_mode & 0o111 and risky_executable_path(path):
             data["detail"] = "Executável · somente informações"
         elif kind in ("photo","video","pdf","music","text","code","markdown","config","data",
                       "file","script","archive","document","sheet","slides","book","package"):

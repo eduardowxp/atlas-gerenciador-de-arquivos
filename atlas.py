@@ -6,7 +6,7 @@ import stat
 import sys
 import threading
 
-from PySide6.QtCore import (QStorageInfo, QDir, QEvent, QFile, QMimeData, QMimeDatabase, QObject, QProcess, QSize,
+from PySide6.QtCore import (QStorageInfo, QDir, QEvent, QFile, QMimeData, QObject, QProcess, QSize,
     QStandardPaths, QThread, QTimer, QUrl, Qt, Signal)
 from PySide6.QtGui import QColor, QPainter, QRadialGradient, QDesktopServices, QIcon, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QDialog,
@@ -25,49 +25,13 @@ from details import DetailsDialog, size_text
 from widgets import Grid, Details, Destination
 from archive_model import VirtualFiles
 from archive_tasks import ArchiveExtract, ArchivePrepare
+from file_safety import DANGEROUS_SUFFIXES, risky_executable_entry, risky_executable_path
 import vfs
 from vfs import (VIRTUAL_MIME, VirtualPath, decode_locations, encode_locations,
                  is_virtual, location_for_index, location_text, real_directory)
 
 ROOT = Path(__file__).resolve().parent
 OPEN_ARCHIVE_LIMIT = 512 << 20
-DANGEROUS_SUFFIXES = (".desktop", ".sh", ".appimage", ".exe", ".bat", ".run")
-INERT_MIME_PREFIXES = ("image/", "audio/", "video/")
-INERT_MIME_TYPES = {"application/pdf"}
-
-
-def inert_mime(mime):
-    """Tipos cujo bit de execução não transforma a abertura em execução."""
-    name = mime.name()
-    return name in INERT_MIME_TYPES or name.startswith(INERT_MIME_PREFIXES)
-
-
-def risky_executable_path(path):
-    """Confirma apenas executáveis reais, não imagens com permissão +x."""
-    if path.suffix.lower() in DANGEROUS_SUFFIXES:
-        return True
-    if not os.access(path, os.X_OK):
-        return False
-    try:
-        mime = QMimeDatabase().mimeTypeForFile(str(path), QMimeDatabase.MatchContent)
-    except Exception:
-        return True
-    return not inert_mime(mime)
-
-
-def risky_executable_entry(location, name, entry):
-    """Equivalente para entradas virtuais; em erro, mantém a confirmação."""
-    if Path(name).suffix.lower() in DANGEROUS_SUFFIXES:
-        return True
-    if not (entry is not None and entry.mode and entry.mode & 0o111):
-        return False
-    try:
-        with vfs.provider_for(location).open_stream(location) as stream:
-            head = stream.read(8192)
-        mime = QMimeDatabase().mimeTypeForData(head)
-    except Exception:
-        return True
-    return not inert_mime(mime)
 
 
 def ask(parent, title, text="", secret=False):

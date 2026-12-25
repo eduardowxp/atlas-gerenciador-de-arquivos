@@ -11,13 +11,17 @@ Refinar a detecção de executáveis do Atlas para distinguir permissão de exec
 - `README.md` e `docs/arquivos-compactados.md`: documentada a decisão por conteúdo/MIME e o comportamento de imagens com bit de execução.
 
 ### Arquivos afetados
-- `atlas.py`, `preview_worker.py`, `test_atlas.py`, `test_preview.py`, `test_archive_ui.py`, `README.md`, `docs/arquivos-compactados.md`, `DEVELOPMENT.md`.
+- `atlas.py`, `file_safety.py`, `silica_preview.py`, `preview_worker.py`, `test_atlas.py`, `test_preview.py`, `test_archive_ui.py`, `README.md`, `docs/arquivos-compactados.md`, `DEVELOPMENT.md`.
 - `AGENTS.md` não foi alterado.
 
 ### Testes executados
-- `QT_QPA_PLATFORM=offscreen .venv/bin/python -m unittest -q` — 84 testes OK.
+- `QT_QPA_PLATFORM=offscreen .venv/bin/python -m unittest -q` — 85 testes OK.
 - Novos testes: imagem PNG 0755 gera miniatura e abre sem confirmação; script com shebang `+x`, ELF renomeado `.jpg` com `+x` e `.desktop` continuam pedindo confirmação; script e ELF disfarçados de imagem não geram miniatura nem executam marcador; imagem com `+x` dentro de ZIP abre via temporário `0600` sem confirmação, enquanto script e ELF no ZIP continuam confirmando.
 - Verificação direta nos wallpapers reais (somente leitura, sem alterar arquivos): `3-sunset-scenery-minimalist.jpg` e `02-outono-xp.jpg` agora geram miniatura; `photo-1493514789931-586cb221d7a7.jpg` (AVIF com extensão `.jpg`) e `17-wallpaper.png` (acima de 32 MP) permanecem sem miniatura pelos limites conhecidos do leitor.
+
+### Correção complementar: Silica Preview
+- O `silica_preview.py` ainda bloqueava qualquer arquivo com `+x` antes de consultar o tipo, exibindo “Executável · somente informações” para as imagens do segundo HD. A regra foi alinhada: o bit `+x` só bloqueia a prévia flutuante quando o conteúdo/sufixo é realmente executável; imagens com `+x` voltam a exibir a prévia ampliada.
+- As funções de classificação foram movidas de `atlas.py` para o novo módulo `file_safety.py`, compartilhado por `atlas.py` e `silica_preview.py`. Novo teste de interface garante prévia de imagem `0755` e mantém arquivo de texto `+x` como somente informações. Suíte completa: 85 testes OK.
 
 ### Decisões técnicas e riscos
 - A confirmação continua conservadora: qualquer erro de leitura do tipo, conteúdo desconhecido com `+x` ou sufixo perigoso mantém o diálogo. A lista de tipos inertes é intencionalmente restrita a mídia e PDF.

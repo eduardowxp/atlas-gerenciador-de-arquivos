@@ -209,6 +209,19 @@ class PreviewTests(unittest.TestCase):
         self.assertEqual(data["text"],"../executado")
         self.assertFalse(marker.exists())
 
+    def test_executable_bit_image_preview(self):
+        self.pic.chmod(0o755)
+        self.hover(self.pic)
+        self.wait(lambda: self.popup.isVisible()
+                  and "px" in self.popup.detail.text())
+        pixels = self.popup.content.pixmap().toImage()
+        self.assertEqual(pixels.pixelColor(10,10).name(), "#ff0000")
+        QTest.keyClick(self.view,Qt.Key_Escape)
+        self.txt.chmod(0o755)
+        self.hover(self.txt)
+        self.wait(lambda: self.popup.isVisible()
+                  and "Executável" in self.popup.detail.text())
+
     def test_preferences(self):
         from PySide6.QtCore import QTimer
         from silica4 import Switch
