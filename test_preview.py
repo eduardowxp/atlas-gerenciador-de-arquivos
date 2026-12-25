@@ -239,6 +239,21 @@ class PreviewTests(unittest.TestCase):
         self.wait(lambda: self.popup.isVisible()
                   and "Executável" in self.popup.detail.text())
 
+    def test_typeahead_uses_space_and_escape_before_preview(self):
+        self.view.setFocus()
+        QTest.keyClicks(self.view, "nota")
+        self.assertTrue(self.pane.typeahead.active)
+        self.assertEqual(self.pane.selection(), [self.txt])
+        self.assertFalse(self.popup.isVisible())
+        QTest.keyClick(self.view, Qt.Key_Space)
+        self.assertEqual(self.pane.typeahead.query, "nota ")
+        self.assertTrue(self.pane.typeahead.active)
+        self.assertFalse(self.popup.isVisible())
+        QTest.keyClick(self.view, Qt.Key_Escape)
+        self.assertFalse(self.pane.typeahead.active)
+        self.assertEqual(self.pane.selection(), [])
+        self.assertFalse(self.popup.isVisible())
+
     def test_preferences(self):
         from PySide6.QtCore import QTimer
         from silica4 import Switch

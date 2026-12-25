@@ -6,8 +6,8 @@ import stat
 import sys
 import threading
 
-from PySide6.QtCore import (QStorageInfo, QDir, QEvent, QFile, QMimeData, QObject, QProcess, QSize,
-    QStandardPaths, QThread, QTimer, QUrl, Qt, Signal)
+from PySide6.QtCore import (QStorageInfo, QDir, QEvent, QFile, QItemSelection, QItemSelectionModel,
+    QMimeData, QObject, QProcess, QSize, QStandardPaths, QThread, QTimer, QUrl, Qt, Signal)
 from PySide6.QtGui import QColor, QPainter, QRadialGradient, QDesktopServices, QIcon, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QDialog,
     QHBoxLayout, QLabel, QLineEdit, QListView, QListWidget, QListWidgetItem,
@@ -26,6 +26,7 @@ from widgets import Grid, Details, Destination
 from archive_model import VirtualFiles
 from archive_tasks import ArchiveExtract, ArchivePrepare
 from file_safety import DANGEROUS_SUFFIXES, risky_executable_entry, risky_executable_path
+from typeahead import IncrementalSearch, normalize
 import vfs
 from vfs import (VIRTUAL_MIME, VirtualPath, decode_locations, encode_locations,
                  is_virtual, location_for_index, location_text, real_directory)
@@ -134,9 +135,7 @@ class Pane(QWidget):
         self.model.setFilter(owner.filters())
         self.default_model = self.model
         self.large = LargeFiles(self,self.model)
-        self.large.directoryLoaded.connect(self.loaded)
         self.virtual = VirtualFiles(self,owner.preferences)
-        self.virtual.directoryLoaded.connect(self.loaded)
         self.virtual.failed.connect(self.virtual_failed)
         self.path = None
         self.history = []
@@ -144,6 +143,10 @@ class Pane(QWidget):
         self._virtual_snapshot = None
         self._skip_virtual_snapshot = False
         self._pending_select = None
+        self.typeahead = IncrementalSearch()
+        self._typeahead_index = None
+        self._typeahead_timer = QTimer(self, singleShot=True, interval=1500)
+        self._typeahead_timer.timeout.connect(self.finish_typeahead)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0,0,0,0)
         layout.setSpacing(8)
@@ -211,13 +214,17 @@ class Pane(QWidget):
         tree.header().setSectionsClickable(True)
         tree.header().setSortIndicatorShown(True)
         tree.header().setSortIndicator(0,Qt.AscendingOrder)
-        tree.header().sortIndicatorChanged.connect(lambda column, order:self.model.sort(column,order))
+        tree.header().sortIndicatorChanged.connect(self.sort_model)
         self.address.installEventFilter(self)
         self.status = label("", "hint")
+        self.status.setTextFormat(Qt.PlainText)
         layout.addWidget(self.status)
-        self.model.directoryLoaded.connect(self.loaded)
-        self.model.rowsInserted.connect(lambda *_:self.count())
-        self.model.rowsRemoved.connect(lambda *_:self.count())
+        for listing in (self.default_model, self.large, self.virtual):
+            listing.rowsInserted.connect(self.listing_changed)
+            listing.rowsRemoved.connect(self.listing_changed)
+            listing.layoutChanged.connect(self.listing_changed)
+            listing.modelReset.connect(self.listing_changed)
+            listing.directoryLoaded.connect(self.loaded)
         if not is_virtual(path) and not path.is_dir():
             path = Path.home()
         self.go(path)
@@ -263,11 +270,147 @@ class Pane(QWidget):
         if self.path is None or str(self.path) != path:
             return
         if sender is self.virtual or sender is self.model:
+            self.invalidate_typeahead()
             if sender is self.virtual:
                 self._virtual_snapshot = None
                 self.apply_pending_selection()
             self.count()
             self.directoryLoaded.emit(path)
+
+    def listing_changed(self, *args):
+        self.invalidate_typeahead()
+        self.count()
+
+    def sort_model(self, column, order):
+        self.invalidate_typeahead()
+        self.model.sort(column, order)
+
+    def _typeahead_names(self):
+        if self.model is self.large:
+            names = list(self.model.names)
+        elif self.model is self.virtual:
+            names = [node.name for node in self.model.nodes]
+        else:
+            view = self.stack.currentWidget()
+            root = view.rootIndex()
+            names = [self.model.fileName(self.model.index(row, 0, root))
+                     for row in range(self.model.rowCount(root))]
+        return [normalize(name) for name in names]
+
+    def _typeahead_rows(self):
+        if self._typeahead_index is None:
+            self._typeahead_index = self._typeahead_names()
+        self.typeahead.set_index(self._typeahead_index)
+        return self._typeahead_index
+
+    def _set_typeahead_visual(self, active):
+        for view in (self.stack.widget(0), self.stack.widget(1)):
+            changed = False
+            for widget in (view, view.viewport()):
+                if bool(widget.property("typeahead")) != active:
+                    widget.setProperty("typeahead", active)
+                    changed = True
+            if changed:
+                view.style().unpolish(view)
+                view.style().polish(view)
+                view.viewport().update()
+
+    def invalidate_typeahead(self):
+        self._typeahead_timer.stop()
+        self.typeahead.reset()
+        self.typeahead.set_index(())
+        self._typeahead_index = None
+        if hasattr(self, "stack"):
+            self._set_typeahead_visual(False)
+
+    def finish_typeahead(self):
+        view = self.stack.widget(0)
+        if not self.typeahead.active and not bool(view.property("typeahead")):
+            return
+        self._typeahead_timer.stop()
+        self.typeahead.reset()
+        self._set_typeahead_visual(False)
+        self.count()
+
+    def cancel_typeahead(self, clear_selection=True):
+        self.finish_typeahead()
+        if clear_selection:
+            view = self.stack.currentWidget()
+            view.clearSelection()
+            self.owner.silica_preview.cancel()
+            self.count()
+
+    def _select_typeahead_rows(self):
+        view = self.stack.currentWidget()
+        model = self.model
+        root = view.rootIndex()
+        rows = self.typeahead.rows
+        selection = view.selectionModel()
+        self.owner.silica_preview.cancel()
+        if not rows:
+            selection.clearSelection()
+            self.count()
+            return
+        ranges = QItemSelection()
+        last_column = 3 if isinstance(view, QTreeView) else 0
+        first = previous = rows[0]
+        for row in rows[1:]:
+            if row == previous + 1:
+                previous = row
+                continue
+            ranges.select(model.index(first, 0, root),
+                          model.index(previous, last_column, root))
+            first = previous = row
+        ranges.select(model.index(first, 0, root),
+                      model.index(previous, last_column, root))
+        current = view.currentIndex()
+        target_row = current.row() if current.isValid() and current.row() in rows else rows[0]
+        selection.select(ranges, QItemSelectionModel.ClearAndSelect)
+        target = model.index(target_row, 0, root)
+        selection.setCurrentIndex(target, QItemSelectionModel.NoUpdate)
+        if not view.visualRect(target).intersects(view.viewport().rect()):
+            view.scrollTo(target)
+        self.count()
+
+    def _handle_typeahead_key(self, view, event):
+        key = event.key()
+        if event.modifiers() & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier):
+            return False
+        if key == Qt.Key_Escape and self.typeahead.active:
+            self.cancel_typeahead(clear_selection=True)
+            return True
+        if key == Qt.Key_Backspace and self.typeahead.active:
+            if self.typeahead.backspace():
+                self._typeahead_timer.start()
+                self._select_typeahead_rows()
+            else:
+                self.cancel_typeahead(clear_selection=True)
+            return True
+        if key in (Qt.Key_Return, Qt.Key_Enter) and self.typeahead.active:
+            current = view.currentIndex()
+            selected = current.isValid() and view.selectionModel().isSelected(current)
+            self.finish_typeahead()
+            if selected:
+                self.open_index(current)
+            return True
+        if self.typeahead.active and key in (
+                Qt.Key_Up, Qt.Key_Down, Qt.Key_Left, Qt.Key_Right,
+                Qt.Key_Home, Qt.Key_End, Qt.Key_PageUp, Qt.Key_PageDown,
+                Qt.Key_Tab, Qt.Key_Backtab):
+            self.finish_typeahead()
+            return False
+        text = event.text()
+        if not text or any(char < " " for char in text):
+            return False
+        if not self.typeahead.active:
+            if not normalize(text) or not self._typeahead_rows():
+                return False
+            self._set_typeahead_visual(True)
+        if not self.typeahead.feed(text):
+            return False
+        self._typeahead_timer.start()
+        self._select_typeahead_rows()
+        return True
 
     def apply_pending_selection(self):
         target = self._pending_select
@@ -336,15 +479,26 @@ class Pane(QWidget):
             self._skip_virtual_snapshot = False
 
     def eventFilter(self, obj, event):
-        if obj is self.location_box and event.type() == QEvent.Resize and self.path:
+        kind = event.type()
+        if obj is self.location_box and kind == QEvent.Resize and self.path:
             self.fit_title()
         if obj is self.address:
-            if event.type()==QEvent.FocusOut:
+            if kind==QEvent.FocusOut:
                 self.location_box.setCurrentWidget(self.place_name)
-            elif event.type()==QEvent.KeyPress and event.key()==Qt.Key_Escape:
+            elif kind==QEvent.KeyPress and event.key()==Qt.Key_Escape:
                 self.stack.currentWidget().setFocus()
                 return True
-        if event.type() in (QEvent.FocusIn, QEvent.MouseButtonPress):
+        if hasattr(self, "stack") and hasattr(self, "typeahead"):
+            view = self.stack.currentWidget()
+            if kind == QEvent.KeyPress and obj in (view, view.viewport()):
+                if self._handle_typeahead_key(view, event):
+                    return True
+            elif kind == QEvent.MouseButtonPress and self.typeahead.active:
+                self.finish_typeahead()
+            elif (kind == QEvent.FocusOut and self.typeahead.active
+                  and obj in (self.stack.widget(0), self.stack.widget(1))):
+                self.finish_typeahead()
+        if kind in (QEvent.FocusIn, QEvent.MouseButtonPress):
             self.activate()
         return False
 
@@ -364,6 +518,7 @@ class Pane(QWidget):
 
     def mode(self, index):
         self.activate()
+        self.finish_typeahead()
         self.owner.silica_preview.cancel()
         self.stack.setCurrentIndex(index)
         self.status.setIndent(GridDelegate.INSET if index == 0 else 6)
@@ -387,6 +542,11 @@ class Pane(QWidget):
             self.status.setText("Carregando…")
             return
         suffix = "   ·   Arquivo compactado · somente leitura" if self.model is self.virtual else ""
+        if self.typeahead.active:
+            shown = len(self.typeahead.rows)
+            self.status.setText(
+                f'Busca: "{self.typeahead.query}"   ·   {shown} de {n} itens' + suffix)
+            return
         self.status.setText(f"{n} itens" + (f"   ·   {selected} selecionados" if selected else "") + suffix)
 
     def selection(self):
@@ -395,6 +555,7 @@ class Pane(QWidget):
                 if i.column() == 0 and i.parent() == view.rootIndex()]
 
     def bind_model(self, model, use_large=False):
+        self.invalidate_typeahead()
         previous = self.model
         if not use_large:
             self.large.stop()
@@ -453,6 +614,7 @@ class Pane(QWidget):
             self.history[self.position+1:] = [path]
             self.position += 1
         changed = self.path is not None and self.path != path
+        self.invalidate_typeahead()
         self.path = path
         self._virtual_snapshot = None
         self._set_location_text(path)
@@ -482,6 +644,7 @@ class Pane(QWidget):
             self.history[self.position+1:] = [path]
             self.position += 1
         changed = self.path is not None and self.path != path
+        self.invalidate_typeahead()
         self._virtual_snapshot = snapshot
         self.path = path
         self._set_location_text(path)
@@ -819,6 +982,8 @@ class Atlas(Window):
         soft = "#516671" if self.light else Dark.muted
         selection = "rgba(65,123,162,38)" if self.light else Dark.accent
         edge = "rgba(65,123,162,98)" if self.light else Dark.border
+        match = "rgba(47,102,138,62)" if self.light else Dark.match
+        match_edge = "#2f668a" if self.light else Dark.match_border
         tab = f"rgba({rgb},23)" if self.light else Dark.accent
         return f"""
         QTabWidget::pane, QListView, QTreeView, QStackedWidget, QHeaderView {{border:none;outline:none}}
@@ -838,6 +1003,7 @@ class Atlas(Window):
         QListView::item,QTreeView::item {{border:1px solid transparent;border-radius:10px;padding:4px}}
         QListView::item:hover,QTreeView::item:hover {{background:rgba({rgb},14)}}
         QListView::item:selected,QTreeView::item:selected {{background:{selection};border-color:{edge};color:{ink}}}
+        QListView[typeahead="true"]::item:selected,QTreeView[typeahead="true"]::item:selected {{background:{match};border-color:{match_edge};color:{ink}}}
         QListWidget#side::item {{padding:4px 8px; margin:1px}}
         QListWidget#drives::item {{padding:0px; margin:0px}}
         QHeaderView::section {{padding:6px; color:{soft}; background:transparent; border:none}}

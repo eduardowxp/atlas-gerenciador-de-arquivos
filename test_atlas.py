@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 from PySide6.QtTest import QTest
 from PySide6.QtGui import QImage
-from PySide6.QtCore import Qt, QSettings
+from PySide6.QtCore import Qt, QSettings, QPoint
 from atlas import Atlas, application, COLORS, destination
 from transfer import copy_job
 from disks import volumes, operate, SERVICE
@@ -410,6 +410,166 @@ class Tests(unittest.TestCase):
             self.wait(lambda:w.transfer is None)
             self.assertEqual(ask.call_args.args[1],"file")
         self.assertEqual(old.read_text(),"Atlas")
+
+    def test_typeahead_selection_shortcuts_and_timeout(self):
+        w = self.window()
+        pane = w.pane()
+        names = ("Vídeos-de-Natal-2025.mp4", "video-aula.mp4", "foto.png",
+                 "Vídeos_de_Natal_extra.mp4", "nota.txt")
+        for name in names:
+            (self.src / name).write_text("x")
+        (self.src / ".oculto").write_text("x")
+        pane.go(self.src)
+        view = pane.stack.currentWidget()
+        self.wait(lambda: pane.model.rowCount(view.rootIndex()) == len(names))
+        QTest.qWait(350)
+        view.setFocus()
+
+        QTest.keyClicks(view, "v")
+        self.assertTrue(pane.typeahead.active)
+        self.assertEqual(pane.typeahead.query, "v")
+        self.assertEqual(len(pane.selection()), 3)
+        self.assertIn('Busca: "v"', pane.status.text())
+        self.assertIn("3 de 5 itens", pane.status.text())
+        self.assertTrue(view.property("typeahead"))
+        self.assertTrue(view.viewport().property("typeahead"))
+
+        QTest.keyClicks(view, "ideos-de natal2")
+        self.assertEqual(pane.typeahead.query, "videos-de natal2")
+        self.assertEqual(pane.selection(), [self.src / "Vídeos-de-Natal-2025.mp4"])
+        self.assertEqual(view.currentIndex().data(), "Vídeos-de-Natal-2025.mp4")
+        self.assertIn("1 de 5 itens", pane.status.text())
+
+        QTest.keyClick(view, Qt.Key_Backspace)
+        self.assertEqual(len(pane.selection()), 2)
+        self.assertIn("2 de 5 itens", pane.status.text())
+
+        QTest.keyClick(view, Qt.Key_Escape)
+        self.assertFalse(pane.typeahead.active)
+        self.assertEqual(pane.selection(), [])
+        self.assertFalse(view.property("typeahead"))
+        self.assertIn("5 itens", pane.status.text())
+
+        # Sem resultado a seleção fica vazia; Backspace restaura o conjunto.
+        QTest.keyClicks(view, "zzz")
+        self.assertEqual(pane.selection(), [])
+        self.assertIn("0 de 5 itens", pane.status.text())
+        QTest.keyClick(view, Qt.Key_Backspace)
+        self.assertTrue(pane.typeahead.active)
+        self.assertTrue(view.property("typeahead"))
+        QTest.keyClick(view, Qt.Key_Return)
+        self.assertFalse(pane.typeahead.active)
+        QTest.keyClicks(view, "oculto")
+        self.assertEqual(pane.selection(), [])
+        self.assertIn("0 de 5 itens", pane.status.text())
+        QTest.keyClick(view, Qt.Key_Escape)
+
+        # Apagar a última letra também encerra a busca e limpa a seleção.
+        QTest.keyClicks(view, "q")
+        QTest.keyClick(view, Qt.Key_Backspace)
+        self.assertFalse(pane.typeahead.active)
+        self.assertEqual(pane.selection(), [])
+        self.assertFalse(view.property("typeahead"))
+
+        # Enter abre o item atual e encerra a busca.
+        QTest.keyClicks(view, "foto")
+        self.assertEqual(pane.selection(), [self.src / "foto.png"])
+        with patch("atlas.QDesktopServices.openUrl", return_value=True) as launch:
+            QTest.keyClick(view, Qt.Key_Return)
+        launch.assert_called_once()
+        self.assertFalse(pane.typeahead.active)
+
+        # O tempo encerra a busca, mas preserva a seleção com cor normal.
+        pane._typeahead_timer.setInterval(50)
+        QTest.keyClicks(view, "foto")
+        self.wait(lambda: not pane.typeahead.active)
+        self.assertEqual(pane.selection(), [self.src / "foto.png"])
+        self.assertFalse(view.property("typeahead"))
+        pane._typeahead_timer.setInterval(1500)
+
+        # Espaço faz parte da consulta somente enquanto a busca está ativa.
+        QTest.keyClicks(view, "foto")
+        QTest.keyClick(view, Qt.Key_Space)
+        self.assertEqual(pane.typeahead.query, "foto ")
+        self.assertTrue(pane.typeahead.active)
+        self.assertFalse(w.silica_preview.popup.isVisible())
+        QTest.keyClick(view, Qt.Key_Escape)
+
+        # A lista detalhada usa a mesma seleção incremental.
+        pane.mode(1)
+        view = pane.stack.currentWidget()
+        view.setFocus()
+        QTest.keyClicks(view, "nota")
+        self.assertEqual(pane.selection(), [self.src / "nota.txt"])
+        self.assertTrue(view.property("typeahead"))
+        QTest.keyClick(view, Qt.Key_Escape)
+
+    def test_typeahead_large_directory_and_active_pane(self):
+        w = self.window()
+        pane = w.pane()
+        for n in range(1050):
+            (self.src / f"item-{n}.txt").touch()
+        pane.go(self.src)
+        view = pane.stack.currentWidget()
+        self.wait(lambda: pane.model is pane.large and pane.model.rowCount() == 1051)
+        QTest.qWait(100)
+        view.setFocus()
+        QTest.keyClicks(view, "item-1049")
+        self.assertTrue(pane.typeahead.active)
+        self.assertEqual(pane.selection(), [self.src / "item-1049.txt"])
+        self.assertIn("1 de 1051 itens", pane.status.text())
+        QTest.keyClick(view, Qt.Key_Escape)
+
+        w.split()
+        other = w.pane()
+        original = w.other()
+        other.go(self.dest)
+        original.activate()
+        original_view = original.stack.currentWidget()
+        original_view.setFocus()
+        QTest.keyClicks(original_view, "item-500")
+        self.assertEqual(original.selection(), [self.src / "item-500.txt"])
+        self.assertEqual(other.selection(), [])
+        self.assertFalse(other.stack.currentWidget().property("typeahead"))
+
+    def test_typeahead_visual_colors(self):
+        w = self.window()
+        pane = w.pane()
+        (self.src / "foto-um.png").write_text("x")
+        (self.src / "foto-dois.png").write_text("x")
+        pane.go(self.src)
+        for mode in (0, 1):
+            pane.mode(mode)
+            view = pane.stack.currentWidget()
+            self.wait(lambda: pane.model.rowCount(view.rootIndex()) == 3)
+            QTest.qWait(350)
+            view.setFocus()
+            for light in (False, True):
+                w.set_light(light)
+                self.app.processEvents()
+                QTest.qWait(30)
+                view.clearSelection()
+                view.setCurrentIndex(pane.model.index(0, 0, view.rootIndex()))
+                self.app.processEvents()
+                normal = self.sample_item_color(w, view, mode, light)
+                QTest.keyClicks(view, "foto")
+                self.app.processEvents()
+                match = self.sample_item_color(w, view, mode, light)
+                self.assertNotEqual(normal, match, (mode, light))
+                QTest.keyClick(view, Qt.Key_Escape)
+                QTest.qWait(30)
+
+    def sample_item_color(self, window, view, mode, light):
+        shot = window.grab().toImage()
+        index = view.model().index(0, 0, view.rootIndex())
+        rect = view.visualRect(index)
+        if mode == 0:
+            pos = rect.topLeft() + QPoint(8, 50)
+        else:
+            pos = QPoint(view.viewport().width() - 25, rect.center().y())
+        point = view.viewport().mapTo(window, pos)
+        scale = shot.devicePixelRatio()
+        return shot.pixelColor(round(point.x() * scale), round(point.y() * scale)).name()
 
     def test_extension_and_exec(self):
         w=self.window()

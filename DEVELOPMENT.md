@@ -1,5 +1,39 @@
 # Desenvolvimento do Atlas
 
+## 2026-12-25 · OpenCode · Seleção incremental pelo nome (typeahead)
+
+### Objetivo
+Permitir digitar letras e números com a grade ou a lista em foco para selecionar progressivamente os arquivos cujo nome corresponde ao texto, sem esconder itens, recarregar o modelo ou ler o disco a cada tecla.
+
+### Alterações realizadas
+- Novo `typeahead.py`: `normalize()` ignora caixa, acentos e separadores (NFKD, `casefold`, apenas alfanuméricos); `IncrementalSearch` mantém uma pilha de consultas e filtros, restringindo apenas os candidatos anteriores a cada tecla e recuperando o conjunto anterior com Backspace. Separadores só entram durante busca ativa e não iniciam uma busca.
+- `atlas.py`: `Pane` cria o controlador e um índice normalizado em memória sob demanda a partir de `LargeFiles.names`, `VirtualFiles.nodes` ou `Files.fileName()` para pastas locais menores. A seleção é aplicada em uma única `QItemSelection` contígua, preservando o item atual quando ainda corresponde, com um único `setCurrentIndex`/`scrollTo`. O índice é invalidado em troca de pasta, mudança de modelo, ordenação, recarga e inserção/remoção/realocação de linhas. Enter abre a correspondência somente se houver item selecionado; Esc limpa a busca e a seleção; Backspace recupera o estado anterior ou encerra; após 1,5 s sem digitação a busca termina mantendo a seleção. O rodapé mostra `Busca: "<texto>" · N de M itens` e preserva o aviso de compactado somente leitura.
+- O filtro de eventos do painel intercepta letras, números, Espaço (durante a busca), Backspace, Enter e Esc apenas nas views do painel, ignorando Ctrl/Alt/Meta e encerrando a busca em navegação por setas, Tab, clique ou perda de foco. Cada painel mantém estado independente.
+- `silica_preview.py`: durante busca ativa, Espaço e Esc pertencem ao campo de busca e a prévia é cancelada; o hover também é suspenso enquanto o painel está em busca. Fora da busca, Espaço/Esc mantêm o comportamento anterior.
+- Sílica 4.0 (`palette.py`, `grid.py`, `README.md`): novos tokens `Dark.match` (`#363636`) e `Dark.match_border` (`#8A8A8A`); `GridDelegate` destaca correspondências com contorno mais claro no escuro e preenchimento azul mais forte no claro. `atlas.py` aplica a propriedade dinâmica `typeahead` às views e ao QSS, mudando apenas a seleção durante a busca e restaurando o estilo normal ao terminar.
+- `README.md`: documentados os atalhos e o comportamento da busca incremental.
+
+### Arquivos afetados
+- Atlas: novos `typeahead.py` e `test_typeahead.py`; modificados `atlas.py`, `silica_preview.py`, `test_atlas.py`, `test_archive_ui.py`, `test_preview.py`, `README.md`, `DEVELOPMENT.md`.
+- Externos ao repositório Git do Atlas: `silica-4.0/silica4/palette.py`, `silica4/grid.py`, `README.md`.
+- `AGENTS.md` não foi alterado nem incluído no commit.
+
+### Decisões técnicas
+- Índice normalizado em memória construído no primeiro caractere e filtrado incrementalmente sobre os candidatos anteriores, em vez de `QSortFilterProxyModel` ou `keyboardSearch` nativo; evita I/O por tecla e funciona igual em modelos locais, grandes e virtuais.
+- A seleção múltipla temporária usa o próprio modelo de seleção do Qt, sem alterar linhas filtradas; o estilo distinto vem de propriedade dinâmica/QSS e do delegate, sem mudar a seleção normal.
+- O tempo limite encerra apenas a consulta e o estilo de busca; a seleção resultante permanece e pode ser aberta ou copiada normalmente.
+
+### Testes executados
+- `QT_QPA_PLATFORM=offscreen .venv/bin/python -m unittest -q` no Atlas — 95 testes OK (~32 s).
+- Sílica 4.0: `QT_QPA_PLATFORM=offscreen .venv/bin/python -m unittest -q` — 27 testes OK.
+- Novos testes cobrem normalização/acentos/separadores, filtragem incremental e Backspace, ausência de resultado e recuperação, Enter/Esc/Backspace, tempo limite, Espaço versus prévia, filtragem de ocultos, pastas grandes (`LargeFiles`), arquivos compactados (`VirtualFiles`), painel ativo na divisão, lista detalhada e cores de seleção em ambos os temas.
+- Verificação direta com 50.000 nomes normalizados: consulta de 10 caracteres em ~26 ms; capturas offscreen confirmaram cores distintas de seleção normal e de correspondência nos temas claro e escuro.
+
+### Problemas conhecidos e limitações
+- A correspondência é por substring do nome normalizado (sem pontuação/separadores), não por iniciais ou subsequência arbitrária.
+- O tempo limite é fixo em 1,5 s e não é configurável na interface.
+- O índice cobre apenas os itens visíveis na camada atual (ocultos seguem a preferência do painel); a busca global dentro de compactados continua em Ctrl+F.
+
 ## 2026-12-25 · OpenCode · Confirmação de executáveis por conteúdo e miniaturas com +x
 
 ### Objetivo

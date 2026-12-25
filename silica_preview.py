@@ -453,6 +453,8 @@ class SilicaPreview(QObject):
         if not self.enabled:
             return False
         kind = event.type()
+        if kind == QEvent.KeyPress and obj.property("typeahead"):
+            return False
         if kind==QEvent.ToolTip and self.path:
             return True
         if kind == QEvent.Wheel:
@@ -488,7 +490,9 @@ class SilicaPreview(QObject):
         elif kind==QEvent.MouseMove and not self.expanded and self.hover_enabled and not self.paused.isActive():
             view = obj.parentWidget()
             if isinstance(view,QAbstractItemView) and obj is view.viewport():
-                if event.buttons() or event.modifiers() or view.state()!=QAbstractItemView.NoState:
+                if (event.buttons() or event.modifiers()
+                        or view.state()!=QAbstractItemView.NoState
+                        or view.property("typeahead")):
                     self.cancel()
                 else:
                     self.request(view,view.indexAt(event.position().toPoint()),False)

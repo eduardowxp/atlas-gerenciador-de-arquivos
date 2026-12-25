@@ -6,6 +6,8 @@ Abra pelo menu ou execute `~/.local/bin/atlas` com um caminho opcional.
 
 | Atalho | Ação |
 |---|---|
+| Letras e números | Selecionar arquivos pelo nome, ignorando caixa, acentos e separadores |
+| Backspace / Enter / Esc | Desfazer a última letra / abrir a correspondência / limpar a busca |
 | Espaço / Esc | Ampliar a prévia de um arquivo ou fechar a janela flutuante |
 | Ctrl+T / Ctrl+W | Nova aba / fechar aba |
 | F3 | Dividir ou reunir mantendo o painel ativo |
@@ -18,6 +20,8 @@ Abra pelo menu ou execute `~/.local/bin/atlas` com um caminho opcional.
 | Ctrl+C / Ctrl+V | Copiar / colar com verificação |
 | Delete | Mover à lixeira com opção de desfazer |
 | F5 | Atualizar discos e pasta |
+
+Digite letras ou números com a grade ou a lista em foco para selecionar arquivos pelo nome sem esconder os demais. A seleção restringe-se progressivamente, `videos-de natal` encontra `Vídeos-de-Natal-2025.mp4` e Backspace recupera o conjunto anterior. Enter abre a correspondência selecionada; Esc limpa a busca, que também termina após 1,5 s sem digitação mantendo a seleção. Durante a busca, Espaço faz parte do texto. Funciona em pastas locais, grandes diretórios e arquivos compactados, sem leitura de disco a cada tecla.
 
 O menu de contexto permite escolher uma cor de pasta, copiar para outro painel ou mover dentro do mesmo sistema de arquivos. As cores são preferências locais por caminho. Miniaturas de PNG, JPEG, WebP, BMP, GIF, PDF e vídeos locais ficam na memória. Alguns formatos dependem dos plugins Qt instalados.
 

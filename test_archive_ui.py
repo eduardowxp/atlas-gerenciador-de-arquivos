@@ -648,6 +648,32 @@ class ArchiveUITests(unittest.TestCase):
         self.assertIn("0 itens", pane.status.text())
         self.assertIn("somente leitura", pane.status.text())
 
+    def test_typeahead_in_virtual_archive(self):
+        path = self.make_zip(entries=[
+            ("Vídeos-de-Natal-2025.mp4", b"x"),
+            ("video-aula.mp4", b"x"),
+            ("foto.png", b"x"),
+            ("Vídeos_de_Natal_extra.mp4", b"x"),
+        ])
+        w = self.window()
+        pane, location = self.open_archive(w, path)
+        view = pane.stack.currentWidget()
+        view.setFocus()
+        QTest.keyClicks(view, "videos-de natal2")
+        self.assertTrue(pane.typeahead.active)
+        self.assertEqual(pane.typeahead.query, "videos-de natal2")
+        self.assertEqual(pane.selection(), [
+            VirtualPath(path, (), ("Vídeos-de-Natal-2025.mp4",))])
+        self.assertIn("1 de 4 itens", pane.status.text())
+        self.assertIn("somente leitura", pane.status.text())
+        self.assertTrue(view.property("typeahead"))
+        QTest.keyClick(view, Qt.Key_Backspace)
+        self.assertEqual(len(pane.selection()), 2)
+        QTest.keyClick(view, Qt.Key_Escape)
+        self.assertFalse(pane.typeahead.active)
+        self.assertEqual(pane.selection(), [])
+        self.assertFalse(view.property("typeahead"))
+
     def test_executable_image_in_archive(self):
         image = self.root/"wall.png"
         canvas = QImage(80,60,QImage.Format_RGB32)
