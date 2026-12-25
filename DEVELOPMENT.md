@@ -1,6 +1,6 @@
 # Desenvolvimento do Atlas
 
-## 2026-12-24 · OpenCode · Experimento visual (aguardando aprovação)
+## 2026-12-24/25 · OpenCode · Modo escuro monocromático oficial
 
 ### Objetivo
 Experimentar um modo escuro monocromático no Sílica 4.0 e validá-lo no Atlas, sem alterar o modo claro nem funcionalidades. O tema permanece experimental até aprovação explícita; só então será registrado como modo escuro oficial.
@@ -26,10 +26,10 @@ Experimentar um modo escuro monocromático no Sílica 4.0 e validá-lo no Atlas,
 - Sombra externa do modo escuro refeita em 20 faixas graduais sobrepostas, com queda suave de opacidade e deslocamento inferior discreto, preservando os cantos transparentes e a geometria da janela.
 - Validação adicional por composição offscreen sobre fundos escuro, médio e claro; alfa da sombra varia suavemente de 1 a 63 até a borda. Testes: Sílica 27 OK, Atlas 82 OK.
 
-### Limitações e próximos passos
-- Experimento pendente de aprovação do usuário; não foi declarado como modo escuro oficial do Sílica 4.0.
-- A paleta do modo claro não foi redesenhada; apenas foi preservada.
-- Se aprovado, promover os tokens experimentais a modo escuro oficial e registrar a decisão na documentação do Sílica 4.0.
+### Promoção a modo escuro oficial (2026-12-25)
+- Após aprovação explícita do usuário, o experimento foi promovido a modo escuro oficial do Sílica 4.0: `silica4/palette.py` agora expõe diretamente a classe `Dark` monocromática, sem `EXPERIMENTAL_DARK`, `MonoDark` ou `LegacyDark`; `components.py` usa os valores neutros de Ardósia e Grafite diretamente.
+- O `README.md` do Sílica 4.0 foi atualizado com a paleta escura oficial, os tokens de contorno/sombra e a orientação das placas de ícones.
+- O modo claro permanece inalterado. Testes executados após a promoção: Sílica 27 OK; Atlas 82 OK.
 
 ## 2026-12-24 · OpenCode
 
