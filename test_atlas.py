@@ -424,6 +424,51 @@ class Tests(unittest.TestCase):
             launch.assert_not_called()
         self.assertTrue(self.file.exists())
 
+    def test_executable_bit_images_and_content_detection(self):
+        from silica4 import file_icon
+        w = self.window()
+        pane = w.pane()
+        image = self.src/"foto.png"
+        canvas = QImage(120,60,QImage.Format_RGB32)
+        canvas.fill(Qt.red)
+        canvas.save(str(image))
+        image.chmod(0o755)
+        script = self.src/"script.txt"
+        script.write_text("#!/bin/sh\necho oi\n")
+        script.chmod(0o755)
+        elf = self.src/"disfarcado.jpg"
+        elf.write_bytes(b"\x7fELF\x02\x01\x01"+b"\0"*128)
+        elf.chmod(0o755)
+        shortcut = self.src/"atalho.desktop"
+        shortcut.write_text("[Desktop Entry]\nType=Application\nExec=true\n")
+        shortcut.chmod(0o644)
+        pane.go(self.src)
+        self.wait(lambda: all(pane.model.index(str(path)).isValid()
+                              for path in (image, script, elf, shortcut)))
+        # Miniatura de imagem com bit +x continua sendo gerada.
+        idx = pane.model.index(str(image))
+        def icon():
+            return pane.model.data(idx, Qt.DecorationRole)
+        w.toggle_previews(False)
+        self.assertEqual(icon().cacheKey(), file_icon("photo").cacheKey())
+        w.toggle_previews(True)
+        self.wait(lambda: icon().cacheKey() != file_icon("photo").cacheKey())
+        preview = icon().pixmap(104,86).toImage()
+        self.assertEqual(preview.pixelColor(preview.rect().center()).name(), "#ff0000")
+        # Imagens com +x abrem sem aviso; executáveis reais seguem confirmando.
+        for path, expected in ((image, False), (self.file, False),
+                               (script, True), (elf, True), (shortcut, True)):
+            idx = pane.model.index(str(path))
+            with patch("atlas.Confirm.exec", return_value=0) as confirm, \
+                    patch("atlas.QDesktopServices.openUrl", return_value=True) as launch:
+                pane.open_index(idx)
+            if expected:
+                self.assertTrue(confirm.called, path.name)
+                launch.assert_not_called()
+            else:
+                confirm.assert_not_called()
+                self.assertEqual(launch.call_count, 1)
+
     def test_undo_move_and_rename(self):
         w=self.window()
         w.move_to([self.file],self.dest)

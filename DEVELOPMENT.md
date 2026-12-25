@@ -1,5 +1,29 @@
 # Desenvolvimento do Atlas
 
+## 2026-12-25 · OpenCode · Confirmação de executáveis por conteúdo e miniaturas com +x
+
+### Objetivo
+Refinar a detecção de executáveis do Atlas para distinguir permissão de execução de conteúdo executável, sem enfraquecer as garantias de segurança: imagens reais com bit `+x` devem gerar miniatura e abrir como imagens; scripts, binários e sufixos perigosos continuam exigindo confirmação e permanecem sem prévia.
+
+### Alterações realizadas
+- `atlas.py`: novas funções `inert_mime`, `risky_executable_path` e `risky_executable_entry`. A confirmação agora considera sufixos perigosos (`DANGEROUS_SUFFIXES`), tipo MIME por conteúdo (`QMimeDatabase.MatchContent` para caminhos reais e `mimeTypeForData` para o início de entradas virtuais) e só alerta para `+x` quando o arquivo não é um tipo inerte reconhecido (`image/*`, `audio/*`, `video/*` ou PDF). Em caso de erro ao consultar o tipo, mantém a confirmação por segurança.
+- `preview_worker.py`: o bit `+x` deixa de bloquear miniaturas do tipo `photo`, que continuam restritas a formatos raster estáticos e ao leitor isolado; scripts, binários e demais tipos executáveis seguem sem prévia. O conteúdo executável disfarçado de imagem continua falhando na decodificação.
+- `README.md` e `docs/arquivos-compactados.md`: documentada a decisão por conteúdo/MIME e o comportamento de imagens com bit de execução.
+
+### Arquivos afetados
+- `atlas.py`, `preview_worker.py`, `test_atlas.py`, `test_preview.py`, `test_archive_ui.py`, `README.md`, `docs/arquivos-compactados.md`, `DEVELOPMENT.md`.
+- `AGENTS.md` não foi alterado.
+
+### Testes executados
+- `QT_QPA_PLATFORM=offscreen .venv/bin/python -m unittest -q` — 84 testes OK.
+- Novos testes: imagem PNG 0755 gera miniatura e abre sem confirmação; script com shebang `+x`, ELF renomeado `.jpg` com `+x` e `.desktop` continuam pedindo confirmação; script e ELF disfarçados de imagem não geram miniatura nem executam marcador; imagem com `+x` dentro de ZIP abre via temporário `0600` sem confirmação, enquanto script e ELF no ZIP continuam confirmando.
+- Verificação direta nos wallpapers reais (somente leitura, sem alterar arquivos): `3-sunset-scenery-minimalist.jpg` e `02-outono-xp.jpg` agora geram miniatura; `photo-1493514789931-586cb221d7a7.jpg` (AVIF com extensão `.jpg`) e `17-wallpaper.png` (acima de 32 MP) permanecem sem miniatura pelos limites conhecidos do leitor.
+
+### Decisões técnicas e riscos
+- A confirmação continua conservadora: qualquer erro de leitura do tipo, conteúdo desconhecido com `+x` ou sufixo perigoso mantém o diálogo. A lista de tipos inertes é intencionalmente restrita a mídia e PDF.
+- Entradas virtuais são verificadas pelo início do fluxo (8 KiB) antes da preparação; a cópia temporária continua sempre `0600` e sem bits de execução.
+- Permanecem como limitações conhecidas: AVIF não suportado pelo Pillow do sistema e imagens acima de 32 megapixels recusadas pelo leitor isolado.
+
 ## 2026-12-24/25 · OpenCode · Modo escuro monocromático oficial
 
 ### Objetivo

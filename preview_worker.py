@@ -103,7 +103,12 @@ def main():
     fd = os.open(path,os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
     with os.fdopen(fd,"rb") as stream:
         info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or info.st_mode & 0o111:
+        if not stat.S_ISREG(info.st_mode):
+            return
+        # Imagens são apenas decodificadas, nunca executadas. O bit +x não
+        # impede a miniatura de uma imagem válida; scripts e binários seguem
+        # sem prévia, e a decodificação continua restrita a formatos raster.
+        if info.st_mode & 0o111 and kind != "photo":
             return
         data,image = describe(stream,kind,size,info.st_size)
         if image:

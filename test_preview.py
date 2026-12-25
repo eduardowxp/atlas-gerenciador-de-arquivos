@@ -182,6 +182,21 @@ class PreviewTests(unittest.TestCase):
         self.txt.chmod(0o700)
         self.assertEqual(read_preview(self.txt,"script",300,threading.Event())[0],{})
         self.assertFalse(marker.exists())
+        # Imagem válida com bit de execução ainda gera miniatura.
+        self.pic.chmod(0o755)
+        data,image = read_preview(self.pic,"photo",300,threading.Event())
+        self.assertFalse(image.isNull())
+        self.assertIn("px",data.get("detail",""))
+        # Conteúdo executável disfarçado de imagem continua sem miniatura.
+        fake=self.folder/"falso.jpg"
+        fake.write_bytes(b"\x7fELF\x02\x01\x01"+b"\0"*128)
+        fake.chmod(0o755)
+        self.assertTrue(read_preview(fake,"photo",300,threading.Event())[1].isNull())
+        disguised=self.folder/"script.png"
+        disguised.write_text("#!/bin/sh\ntouch "+str(marker))
+        disguised.chmod(0o755)
+        self.assertTrue(read_preview(disguised,"photo",300,threading.Event())[1].isNull())
+        self.assertFalse(marker.exists())
         self.pic.write_bytes(b"not an image")
         self.assertTrue(read_preview(self.pic,"photo",300,threading.Event())[1].isNull())
         with self.pic.open("wb") as f:

@@ -6,7 +6,7 @@ import stat
 import sys
 import threading
 
-from PySide6.QtCore import (QStorageInfo, QDir, QEvent, QFile, QMimeData, QObject, QProcess, QSize,
+from PySide6.QtCore import (QStorageInfo, QDir, QEvent, QFile, QMimeData, QMimeDatabase, QObject, QProcess, QSize,
     QStandardPaths, QThread, QTimer, QUrl, Qt, Signal)
 from PySide6.QtGui import QColor, QPainter, QRadialGradient, QDesktopServices, QIcon, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QDialog,
@@ -32,6 +32,42 @@ from vfs import (VIRTUAL_MIME, VirtualPath, decode_locations, encode_locations,
 ROOT = Path(__file__).resolve().parent
 OPEN_ARCHIVE_LIMIT = 512 << 20
 DANGEROUS_SUFFIXES = (".desktop", ".sh", ".appimage", ".exe", ".bat", ".run")
+INERT_MIME_PREFIXES = ("image/", "audio/", "video/")
+INERT_MIME_TYPES = {"application/pdf"}
+
+
+def inert_mime(mime):
+    """Tipos cujo bit de execução não transforma a abertura em execução."""
+    name = mime.name()
+    return name in INERT_MIME_TYPES or name.startswith(INERT_MIME_PREFIXES)
+
+
+def risky_executable_path(path):
+    """Confirma apenas executáveis reais, não imagens com permissão +x."""
+    if path.suffix.lower() in DANGEROUS_SUFFIXES:
+        return True
+    if not os.access(path, os.X_OK):
+        return False
+    try:
+        mime = QMimeDatabase().mimeTypeForFile(str(path), QMimeDatabase.MatchContent)
+    except Exception:
+        return True
+    return not inert_mime(mime)
+
+
+def risky_executable_entry(location, name, entry):
+    """Equivalente para entradas virtuais; em erro, mantém a confirmação."""
+    if Path(name).suffix.lower() in DANGEROUS_SUFFIXES:
+        return True
+    if not (entry is not None and entry.mode and entry.mode & 0o111):
+        return False
+    try:
+        with vfs.provider_for(location).open_stream(location) as stream:
+            head = stream.read(8192)
+        mime = QMimeDatabase().mimeTypeForData(head)
+    except Exception:
+        return True
+    return not inert_mime(mime)
 
 
 def ask(parent, title, text="", secret=False):
@@ -533,9 +569,7 @@ class Pane(QWidget):
             if entry is not None and entry.encrypted:
                 self.owner.message("Este arquivo está protegido por senha, o que ainda não é suportado.")
                 return
-            suffix = Path(node.name).suffix.lower()
-            executable = bool(entry is not None and entry.mode and entry.mode & 0o111)
-            if executable or suffix in DANGEROUS_SUFFIXES:
+            if risky_executable_entry(location, node.name, entry):
                 if not Confirm(self.owner,"Abrir arquivo executável?",
                                "Este arquivo pode executar código no seu computador. "
                                "Ele será preparado em uma pasta temporária segura.","Abrir").exec():
@@ -560,7 +594,7 @@ class Pane(QWidget):
         if target is not None:
             self.go(target)
             return
-        if os.access(path,os.X_OK) or path.suffix.lower() in DANGEROUS_SUFFIXES:
+        if risky_executable_path(path):
             if not Confirm(self.owner,"Abrir arquivo executável?",
                            "Este arquivo pode executar código no seu computador.","Abrir").exec():
                 return

@@ -648,6 +648,50 @@ class ArchiveUITests(unittest.TestCase):
         self.assertIn("0 itens", pane.status.text())
         self.assertIn("somente leitura", pane.status.text())
 
+    def test_executable_image_in_archive(self):
+        image = self.root/"wall.png"
+        canvas = QImage(80,60,QImage.Format_RGB32)
+        canvas.fill(QColor("#ff0000"))
+        canvas.save(str(image))
+        image.chmod(0o755)
+        script = self.root/"run.sh"
+        script.write_text("#!/bin/sh\necho oi\n")
+        script.chmod(0o755)
+        fake = self.root/"falso.jpg"
+        fake.write_bytes(b"\x7fELF\x02\x01\x01"+b"\0"*128)
+        fake.chmod(0o755)
+        path = self.src/"seguro.zip"
+        with zipfile.ZipFile(path, "w") as archive:
+            archive.write(image, "imagem.png")
+            archive.write(script, "executar.sh")
+            archive.write(fake, "disfarcado.jpg")
+        w = self.window()
+        pane, location = self.open_archive(w, path)
+        # Imagem com bit +x não pede confirmação; cópia temporária é 0600.
+        virtual = VirtualPath(path, (), ("imagem.png",))
+        view, index = self.select(pane, virtual)
+        opened = []
+        def open_url(url):
+            temp = Path(url.toLocalFile())
+            self.assertEqual(temp.stat().st_mode & 0o777, 0o600)
+            opened.append(temp)
+            return True
+        with patch("atlas.Confirm.exec", return_value=0) as confirm, \
+                patch("atlas.QDesktopServices.openUrl", side_effect=open_url):
+            pane.open_index(index)
+            self.wait(lambda: w.transfer is None and bool(opened))
+        confirm.assert_not_called()
+        # Scripts e binários reais continuam pedindo confirmação.
+        for name in ("executar.sh", "disfarcado.jpg"):
+            virtual = VirtualPath(path, (), (name,))
+            view, index = self.select(pane, virtual)
+            with patch("atlas.Confirm.exec", return_value=0) as confirm, \
+                    patch("atlas.QDesktopServices.openUrl") as launch:
+                pane.open_index(index)
+                self.assertTrue(confirm.called, name)
+                self.assertIsNone(w.transfer)
+                launch.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()
