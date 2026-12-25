@@ -641,6 +641,7 @@ class Tests(unittest.TestCase):
         path=self.src/"Vídeo.avi"
         subprocess.run(["gst-launch-1.0","-q","videotestsrc","num-buffers=10","!","videoconvert","!",
                         "jpegenc","!","avimux","!","filesink","location="+str(path)],check=True,timeout=10)
+        path.chmod(0o755)
         w=self.window()
         w.pane().go(self.src)
         self.wait(lambda:bool(w.pane().model.cache))

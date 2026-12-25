@@ -209,6 +209,23 @@ class PreviewTests(unittest.TestCase):
         self.assertEqual(data["text"],"../executado")
         self.assertFalse(marker.exists())
 
+    def test_executable_bit_video_preview(self):
+        import shutil, subprocess
+        if not all(shutil.which(cmd) for cmd in ("ffmpegthumbnailer","gst-launch-1.0")):
+            self.skipTest("Ferramentas de vídeo indisponíveis")
+        path = self.folder/"gravação.mp4"
+        subprocess.run(["gst-launch-1.0","-q","videotestsrc","num-buffers=10","!","videoconvert","!",
+                        "jpegenc","!","avimux","!","filesink","location="+str(path)],check=True,timeout=10)
+        path.chmod(0o755)
+        data,image = read_preview(path,"video",300,threading.Event())
+        self.assertFalse(image.isNull())
+        self.assertEqual(data.get("detail"),"Fotograma")
+        # Binário disfarçado de vídeo, mesmo com +x, não chega ao decodificador.
+        fake = self.folder/"falso.mp4"
+        fake.write_bytes(b"\x7fELF\x02\x01\x01"+b"\0"*128)
+        fake.chmod(0o755)
+        self.assertTrue(read_preview(fake,"video",300,threading.Event())[1].isNull())
+
     def test_executable_bit_image_preview(self):
         self.pic.chmod(0o755)
         self.hover(self.pic)

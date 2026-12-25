@@ -7,7 +7,7 @@ Refinar a detecção de executáveis do Atlas para distinguir permissão de exec
 
 ### Alterações realizadas
 - `atlas.py`: novas funções `inert_mime`, `risky_executable_path` e `risky_executable_entry`. A confirmação agora considera sufixos perigosos (`DANGEROUS_SUFFIXES`), tipo MIME por conteúdo (`QMimeDatabase.MatchContent` para caminhos reais e `mimeTypeForData` para o início de entradas virtuais) e só alerta para `+x` quando o arquivo não é um tipo inerte reconhecido (`image/*`, `audio/*`, `video/*` ou PDF). Em caso de erro ao consultar o tipo, mantém a confirmação por segurança.
-- `preview_worker.py`: o bit `+x` deixa de bloquear miniaturas do tipo `photo`, que continuam restritas a formatos raster estáticos e ao leitor isolado; scripts, binários e demais tipos executáveis seguem sem prévia. O conteúdo executável disfarçado de imagem continua falhando na decodificação.
+- `preview_worker.py`: o bit `+x` deixa de bloquear miniaturas dos tipos inertes `photo`, `video`, `music` e `pdf`, que continuam restritos às assinaturas e formatos aceitos pelo leitor isolado; scripts, binários e demais tipos executáveis seguem sem prévia. Conteúdo executável disfarçado de imagem ou vídeo continua rejeitado sem executar o marcador.
 - `README.md` e `docs/arquivos-compactados.md`: documentada a decisão por conteúdo/MIME e o comportamento de imagens com bit de execução.
 
 ### Arquivos afetados
@@ -22,6 +22,10 @@ Refinar a detecção de executáveis do Atlas para distinguir permissão de exec
 ### Correção complementar: Silica Preview
 - O `silica_preview.py` ainda bloqueava qualquer arquivo com `+x` antes de consultar o tipo, exibindo “Executável · somente informações” para as imagens do segundo HD. A regra foi alinhada: o bit `+x` só bloqueia a prévia flutuante quando o conteúdo/sufixo é realmente executável; imagens com `+x` voltam a exibir a prévia ampliada.
 - As funções de classificação foram movidas de `atlas.py` para o novo módulo `file_safety.py`, compartilhado por `atlas.py` e `silica_preview.py`. Novo teste de interface garante prévia de imagem `0755` e mantém arquivo de texto `+x` como somente informações. Suíte completa: 85 testes OK.
+
+### Correção complementar: vídeos e demais mídias com +x
+- Os vídeos da pasta `Gravacoes` no segundo HD têm permissão `0755`, e o `preview_worker.py` ainda bloqueava qualquer tipo diferente de `photo` quando havia bit `+x`. A regra foi alinhada à classificação de `file_safety.py`: mídia (`photo`, `video`, `music`) e PDF com `+x` podem gerar miniatura/prévia, mantendo validação de assinatura, formatos restritos, seccomp, limites e timeout do leitor isolado; binário disfarçado de `.mp4` não chega ao decodificador.
+- Testes adicionados para vídeo AVI `0755` no leitor isolado e na grade, além de ELF renomeado `.mp4`. Verificação somente leitura nos três MP4 reais de `Gravacoes` confirmou miniaturas geradas. Suíte completa: 86 testes OK.
 
 ### Decisões técnicas e riscos
 - A confirmação continua conservadora: qualquer erro de leitura do tipo, conteúdo desconhecido com `+x` ou sufixo perigoso mantém o diálogo. A lista de tipos inertes é intencionalmente restrita a mídia e PDF.
