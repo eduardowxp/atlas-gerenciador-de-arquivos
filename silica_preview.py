@@ -245,7 +245,7 @@ class PreviewWindow(Surface):
         else:
             side = 160 if expanded else 64
             self.content.setPixmap(icon.pixmap(side,side))
-        ext = Path(name).suffix[1:].upper() or "Arquivo"
+        ext = data.get("format") or Path(name).suffix[1:].upper() or "Arquivo"
         detail = "  ·  ".join(filter(None,(ext,length,data.get("detail"))))
         self.detail.setText(self.detail.fontMetrics().elidedText(detail,Qt.ElideRight,width))
         hint = "Esc para fechar" if expanded else "Espaço para ampliar"

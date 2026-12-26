@@ -39,6 +39,8 @@ def read_preview(path, kind, size, cancel):
             if not isinstance(data,dict):
                 return {},QImage()
             result = {k:data[k][:4096] for k in ("text","detail") if isinstance(data.get(k),str)}
+            if data.get("format") == "AVIF":
+                result["format"] = "AVIF"
             if "size" in data:
                 w,h = data["size"]
                 if type(w)==type(h)==int and 0<w<=size and 0<h<=size:
@@ -81,7 +83,10 @@ class ImageCache:
             for old in list(self.items):
                 if old[0] == key[0]:
                     self.used -= self.items.pop(old)[1].sizeInBytes()
-            self.items[key] = ({"detail":data.get("detail","")},image)
+            metadata = {"detail":data.get("detail","")}
+            if data.get("format") == "AVIF":
+                metadata["format"] = "AVIF"
+            self.items[key] = (metadata,image)
             self.used += cost
             while self.used > self.limit or len(self.items)>96:
                 self.used -= self.items.popitem(last=False)[1][1].sizeInBytes()

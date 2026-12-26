@@ -209,6 +209,64 @@ class PreviewTests(unittest.TestCase):
         self.assertEqual(data["text"],"../executado")
         self.assertFalse(marker.exists())
 
+    def test_avif_thumbnail(self):
+        import base64
+        from artwork import PREVIEWS
+        self.assertIn("avif", PREVIEWS)
+        if not Path("/usr/bin/heif-thumbnailer").exists():
+            self.skipTest("heif-thumbnailer indisponível")
+        # Imagem de teste 64 × 48, cor sólida gerada localmente com libheif.
+        payload = base64.b64decode(
+            b"AAAAHGZ0eXBhdmlmAAAAAG1pZjFhdmlmbWlhZgAAANZtZXRhAAAAAAAAACFoZGxyAAAAAAAA"
+            b"AABwaWN0AAAAAAAAAAAAAAAAAAAAAA5waXRtAAAAAAABAAAAImlsb2MAAAAAREAAAQABAAAA"
+            b"AAD6AAEAAAAAAAAAJwAAACNpaW5mAAAAAAABAAAAFWluZmUCAAAAAAEAAGF2MDEAAAAAVmlw"
+            b"cnAAAAA4aXBjbwAAAAxhdjFDgQAMAAAAABRpc3BlAAAAAAAAAEAAAAAwAAAAEHBpeGkAAAAA"
+            b"AwgICAAAABZpcG1hAAAAAAAAAAEAAQOBAgMAAAAvbWRhdBIACgkYFX+9ggIaDQgyGBgACiii"
+            b"hAC023sVZU1Hc6FQvmkpIBequA=="
+        )
+        for name in ("foto.avif", "renomeada.jpg"):
+            path = self.folder/name
+            path.write_bytes(payload)
+            path.chmod(0o755)
+            data, image = read_preview(path,"photo",144,threading.Event())
+            self.assertEqual(image.size(), QSize(64,48))
+            self.assertEqual(data["detail"], "64 × 48 px")
+            self.assertEqual(data["format"], "AVIF")
+        path.write_bytes(payload[:24])
+        self.assertTrue(read_preview(path,"photo",144,threading.Event())[1].isNull())
+
+    def test_jpeg_reduced_during_decode(self):
+        import subprocess
+        path = self.folder/"80mp.jpg"
+        subprocess.run(["/usr/bin/python3","-I","-c",
+                        "from PIL import Image; import sys; "
+                        "Image.new('L',(10000,8000),127).save(sys.argv[1])",
+                        str(path)],check=True,timeout=10)
+        data, image = read_preview(path,"photo",768,threading.Event())
+        self.assertEqual(data["detail"],"10000 × 8000 px")
+        self.assertEqual(image.width(),768)
+
+    def test_large_png(self):
+        import struct, zlib
+        def chunk(kind, body):
+            return (struct.pack(">I", len(body))+kind+body+
+                    struct.pack(">I", zlib.crc32(kind+body)))
+        def png(width,height):
+            header = struct.pack(">IIBBBBB",width,height,8,0,0,0,0)
+            block = bytes(width+1)
+            encoder = zlib.compressobj(1)
+            payload = b"".join(encoder.compress(block) for _ in range(height))
+            return (b"\x89PNG\r\n\x1a\n"+chunk(b"IHDR",header)+
+                    chunk(b"IDAT",payload+encoder.flush())+chunk(b"IEND",b""))
+        self.pic.write_bytes(png(8192,4096))
+        data, image = read_preview(self.pic,"photo",768,threading.Event())
+        self.assertEqual(data["detail"],"8192 × 4096 px")
+        self.assertEqual(image.size(),QSize(768,384))
+        self.pic.write_bytes(png(8192,8192))
+        data, image = read_preview(self.pic,"photo",144,threading.Event())
+        self.assertTrue(image.isNull())
+        self.assertIn("limite",data["detail"])
+
     def test_executable_bit_video_preview(self):
         import shutil, subprocess
         if not all(shutil.which(cmd) for cmd in ("ffmpegthumbnailer","gst-launch-1.0")):

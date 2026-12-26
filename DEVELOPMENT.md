@@ -1,5 +1,12 @@
 # Desenvolvimento do Atlas
 
+## 2026-12-25 · Codex · AVIF e imagens grandes
+
+- Em `artwork.py`, a grade local e virtual inclui AVIF. Em `preview_worker.py`, a identificação por assinatura permite reconhecer também AVIF com extensão JPG. A leitura da imagem principal usa libheif e heif-thumbnailer no processo limitado, com saída em memfd. `instalar.sh` verifica o auxiliar opcional. O `README.md` registra limites e dependências.
+- Mantidos os tetos de 384 MiB de espaço virtual, 64 MiB de entrada de imagem e 3 s de CPU. Dimensões limitadas a 64 MP, ou 128 MP para JPEG com redução no decodificador. O limite não garante decodificação para todo formato ou combinação de canais.
+- Reproduzidos os dois casos locais em modo de leitura. AVIF de 3271 × 2180 com extensão JPG e PNG de 7790 × 4382 geraram saída de grade e prévia. Teste adicional de JPEG de 80 MP produziu prévia de 768 × 614. `test_preview.py` inclui AVIF sintético, entrada truncada e limites de PNG e JPEG.
+- Validação em 100% e 150% com Qt offscreen. 101 testes do Atlas e 37 do Silica passaram por escala. Após corrigir a indicação de AVIF na prévia e no cache (silica_preview.py e preview_data.py), os 13 testes de prévia passaram novamente em cada escala. Conferência automatizada da grade e da prévia ampliada com as duas extensões e o PNG de 34,1 MP.
+
 ## 2026-12-25 · Codex · Acabamento da lista e validação integrada
 
 - Em `atlas.py`, o tom dos títulos da lateral clara passa a `#354e5b`. Contraste medido de 5,44:1 sobre `#bfced5` no modo opaco. O escuro segue usando `Dark.muted`.

@@ -30,12 +30,82 @@ def restrict():
     lib.seccomp_release(ctx)
 
 
+MAX_PIXELS = 64_000_000
+MAX_JPEG_PIXELS = 128_000_000
+
+
+def is_avif(head):
+    if head[4:8] != b"ftyp":
+        return False
+    end = min(int.from_bytes(head[:4], "big"), len(head))
+    return end >= 16 and any(head[i:i+4] in (b"avif", b"avis")
+                             for i in range(8, end-3, 4) if i != 12)
+
+
+def avif_size(path):
+    """Consulte a imagem principal antes de pedir a decodificação ao libheif."""
+    import ctypes as c
+
+    class Error(c.Structure):
+        _fields_ = [("code",c.c_int),("subcode",c.c_int),("message",c.c_char_p)]
+
+    lib = c.CDLL("libheif.so.1")
+    ptr = c.c_void_p
+    lib.heif_context_alloc.restype = ptr
+    lib.heif_context_read_from_file.argtypes = (ptr,c.c_char_p,ptr)
+    lib.heif_context_read_from_file.restype = Error
+    lib.heif_context_get_primary_image_handle.argtypes = (ptr,c.POINTER(ptr))
+    lib.heif_context_get_primary_image_handle.restype = Error
+    lib.heif_image_handle_get_width.argtypes = (ptr,)
+    lib.heif_image_handle_get_height.argtypes = (ptr,)
+    lib.heif_image_handle_release.argtypes = (ptr,)
+    lib.heif_image_handle_release.restype = None
+    lib.heif_context_free.argtypes = (ptr,)
+    lib.heif_context_free.restype = None
+    ctx = lib.heif_context_alloc()
+    if not ctx:
+        raise MemoryError
+    handle = ptr()
+    try:
+        if lib.heif_context_read_from_file(ctx,os.fsencode(path),None).code:
+            raise ValueError
+        if lib.heif_context_get_primary_image_handle(ctx,c.byref(handle)).code:
+            raise ValueError
+        return lib.heif_image_handle_get_width(handle),lib.heif_image_handle_get_height(handle)
+    finally:
+        if handle:
+            lib.heif_image_handle_release(handle)
+        lib.heif_context_free(ctx)
+
+
+def avif_thumbnail(path, fd, size):
+    from PIL import Image
+    if not os.path.isfile("/usr/bin/heif-thumbnailer"):
+        return None, "AVIF · instale heif-thumbnailer"
+    width,height = avif_size(path)
+    if min(width,height) <= 0 or max(width,height) > 65535 or width*height > MAX_PIXELS:
+        return None,"Imagem acima do limite"
+    # Entrada e saída por descritores. O processo herda seccomp e os limites.
+    with os.fdopen(os.memfd_create("atlas-avif"),"w+b") as output:
+        out = output.fileno()
+        subprocess.run(["/usr/bin/heif-thumbnailer","-s",str(size),path,f"/proc/self/fd/{out}"],
+                       pass_fds=(fd,out),timeout=3,check=True,
+                       stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL)
+        output.seek(0)
+        with Image.open(output,formats=("PNG",)) as image:
+            if max(image.size) > size:
+                raise ValueError
+            return image.convert("RGBA"), f"{width} × {height} px"
+
+
 def raster(stream, kind, size, head):
     from PIL import Image, ImageOps
     from io import BytesIO
-    Image.MAX_IMAGE_PIXELS = 32_000_000
+    Image.MAX_IMAGE_PIXELS = MAX_JPEG_PIXELS if head.startswith(b"\xff\xd8\xff") else MAX_PIXELS
     fd = stream.fileno()
     path = f"/proc/self/fd/{fd}"
+    if kind == "photo" and is_avif(head):
+        return avif_thumbnail(path, fd, size)
     if kind == "pdf":
         if not head.startswith(b"%PDF-"):
             return None, ""
@@ -61,6 +131,11 @@ def raster(stream, kind, size, head):
             return None,"Imagem acima do limite"
         if not args:
             detail = f"{im.width} × {im.height} px"
+        if im.format == "JPEG" and im.width * im.height > MAX_PIXELS:
+            # Reduza no decodificador antes de alocar o raster inteiro.
+            im.draft("RGB", (size, size))
+            if im.width * im.height > MAX_PIXELS:
+                return None, "Imagem acima do limite"
         im.thumbnail((size,size),Image.Resampling.LANCZOS)
         thumb = ImageOps.exif_transpose(im)
         mode = "RGBA" if "A" in thumb.getbands() or "transparency" in im.info else "RGB"
@@ -74,7 +149,10 @@ def describe(stream, kind, size, length):
         if length > (512 if kind=="video" else 64) << 20:
             return {},None
         image,detail = raster(stream,kind,size,head)
-        return {"detail":detail},image
+        data = {"detail":detail}
+        if image is not None and kind == "photo" and is_avif(head):
+            data["format"] = "AVIF"
+        return data,image
     if kind in ("text","code","markdown","config","data","script","file"):
         if b"\x00" not in head:
             text = head.decode("utf-8-sig",errors="replace")

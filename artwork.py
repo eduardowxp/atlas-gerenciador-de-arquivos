@@ -78,7 +78,7 @@ def folder(color,mark=None):
 
 
 VIDEOS = {"avi","mp4","m4v","mov","mkv","webm","mpg","mpeg","ogv","wmv","flv","ts","mts","3gp","m2ts"}
-PREVIEWS = VIDEOS | {"png","jpg","jpeg","webp","bmp","gif","pdf"}
+PREVIEWS = VIDEOS | {"avif","png","jpg","jpeg","webp","bmp","gif","pdf"}
 
 
 FORMATS = {
