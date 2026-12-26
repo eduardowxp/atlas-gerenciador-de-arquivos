@@ -24,6 +24,7 @@ from disks import protected
 from details import DetailsDialog, size_text
 from widgets import Grid, Details, Destination
 from archive_model import VirtualFiles
+from archive_dialog import PasswordSession
 from archive_tasks import ArchiveExtract, ArchivePrepare
 from file_safety import DANGEROUS_SUFFIXES, risky_executable_entry, risky_executable_path
 from typeahead import IncrementalSearch, normalize
@@ -687,9 +688,6 @@ class Pane(QWidget):
                 self.owner.message("Links e arquivos especiais de arquivos compactados não são abertos.")
                 return
             entry = node.entry
-            if entry is not None and entry.encrypted:
-                self.owner.message("Este arquivo está protegido por senha, o que ainda não é suportado.")
-                return
             if risky_executable_entry(location, node.name, entry):
                 if not Confirm(self.owner,"Abrir arquivo executável?",
                                "Este arquivo pode executar código no seu computador. "
@@ -799,6 +797,7 @@ class Pane(QWidget):
 class Atlas(Window):
     def __init__(self, path=None, scan=True):
         super().__init__("Atlas", app_id="Atlas", light=True, theme_switch=True, opacity_switch=True)
+        self.passwords = PasswordSession(self)
         # Restrinja o arquivo antes de gravar caminhos de favoritos.
         config = Path(self.preferences.fileName())
         try:
@@ -1883,6 +1882,7 @@ class Atlas(Window):
         self.silica_preview.clear()
         self.silica_preview.pool.waitForDone()
         self.previews.pool.waitForDone()
+        self.passwords.saved.clear()
         vfs.cleanup()
         super().closeEvent(event)
 

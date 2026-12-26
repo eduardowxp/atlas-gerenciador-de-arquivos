@@ -603,18 +603,70 @@ class ArchiveUITests(unittest.TestCase):
         pane, location = self.open_archive(w, path)
         entry = VirtualPath(path, (), ("secreto.txt",))
         view, index = self.select(pane, entry)
-        pane.open_index(index)
-        self.assertIn("senha", w.info.text())
-        self.assertIsNone(w.transfer)
-        w.start_extract([entry], self.dest, False)
-        self.wait(lambda: w.transfer is None)
-        self.assertIn("senha", w.info.text())
+        with patch("archive_dialog.ask_password", return_value=None) as ask:
+            w.start_extract([entry], self.dest, False)
+            self.wait(lambda: w.transfer is None)
+            ask.assert_called_once()
         self.assertFalse((self.dest / "secreto.txt").exists())
+        self.assertFalse(list(self.dest.iterdir()))
 
-        w.silica_preview.request(view, index, True)
-        self.wait(lambda: w.silica_preview.popup.isVisible()
-                  and "senha" in w.silica_preview.popup.detail.text().lower())
-        w.silica_preview.cancel()
+        with patch("archive_dialog.ask_password", side_effect=[b"errada", b"Senha123"]) as ask:
+            w.start_extract([entry], self.dest, False)
+            self.wait(lambda: w.transfer is None)
+            self.assertEqual([call.args[2] for call in ask.call_args_list], [False, True])
+        self.assertEqual((self.dest / "secreto.txt").read_text(), "segredo")
+        with patch("archive_dialog.ask_password") as ask, patch.object(w, "open_prepared") as opened:
+            pane.open_index(index)
+            self.wait(lambda: w.transfer is None)
+            self.assertEqual(Path(opened.call_args.args[0]).read_text(), "segredo")
+            ask.assert_not_called()
+        w.passwords.saved.clear()
+        with patch("archive_dialog.ask_password", return_value=b"Senha123") as ask:
+            w.silica_preview.request(view, index, True)
+            self.wait(lambda: w.silica_preview.popup.isVisible()
+                      and "segredo" in w.silica_preview.popup.content.text())
+            ask.assert_called_once()
+            w.silica_preview.cancel()
+
+    @unittest.skipUnless(shutil.which("7z"), "Requer 7-Zip")
+    def test_encrypted_headers_and_aes(self):
+        for extension, flag in (("7z", "-mhe=on"), ("zip", "-mem=AES256")):
+            path = self.src / ("privado." + extension)
+            names = ["ação [1].txt", "outro.txt"]
+            for name in names:
+                (self.root / name).write_text(name)
+            subprocess.run(["7z", "a", "-pExemplo", flag, str(path), *names],
+                           cwd=self.root, stdout=subprocess.DEVNULL, check=True)
+            dest = self.dest / extension
+            dest.mkdir()
+            w = self.window()
+            with patch("archive_dialog.ask_password", return_value=b"Exemplo") as ask:
+                pane, location = self.open_archive(w, path)
+                w.start_extract([location], dest, True)
+                self.wait(lambda: w.transfer is None)
+                self.assertEqual(ask.call_count, 1)
+                for name in names:
+                    self.assertEqual((dest / name).read_text(), name)
+            w.close()
+            self.assertFalse(w.passwords.saved)
+
+    def test_password_dialog(self):
+        from PySide6.QtCore import QTimer
+        from silica4 import Button, Field
+        from archive_dialog import ask_password
+        w = self.window()
+        states = []
+        def fill():
+            dialog = self.app.activeModalWidget()
+            field = dialog.findChild(Field)
+            states.append((field.echoMode(), dialog.confirm.isEnabled()))
+            field.setText("exemplo")
+            next(b for b in dialog.findChildren(Button) if b.isCheckable()).click()
+            states.append((field.echoMode(), dialog.confirm.isEnabled()))
+            QTest.keyClick(field, Qt.Key_Return)
+        QTimer.singleShot(50, fill)
+        self.assertEqual(ask_password(w, "arquivo.zip", False), b"exemplo")
+        self.assertEqual(states, [(Field.Password, False), (Field.Normal, True)])
 
     def test_large_archive_listing_and_hidden(self):
         path = self.make_zip(entries=[

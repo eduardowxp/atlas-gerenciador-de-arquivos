@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QHBoxLayout, QLa
 from silica4 import Confirm, Surface, Switch, label
 from artwork import family, named_icon
 from details import size_text
-from operations import identity
+from operations import Cancelled, identity
 from preview_data import ImageCache, read_preview
 from file_safety import risky_executable_path
 
@@ -47,6 +47,7 @@ class Load(QRunnable):
         super().__init__()
         self.controller, self.path, self.token = controller, path, token
         self.location = location
+        self.unlock = location is not None and controller.expanded
 
     def run(self):
         try:
@@ -80,7 +81,7 @@ class Load(QRunnable):
             if self.token.is_set():
                 return
             limit = PREVIEW_LIMITS.get(kind, PREVIEW_DEFAULT_LIMIT)
-            if info.get("encrypted"):
+            if info.get("encrypted") and not self.unlock:
                 data["detail"] = "Protegido por senha"
             elif size is not None and size > limit:
                 data["detail"] = "Arquivo grande demais para prévia"
@@ -92,6 +93,9 @@ class Load(QRunnable):
                         self.location, limit=limit, stop=self.token,
                         suffix=Path(name).suffix[:16])
                     data, image = read_preview(str(temporary), kind, 768, self.token)
+                except Cancelled:
+                    self.controller.ready.emit(self.token, None)
+                    return
                 except Exception as error:
                     data["detail"] = str(error) or "Prévia indisponível"
                 finally:
@@ -104,7 +108,7 @@ class Load(QRunnable):
             data["detail"] = "Somente informações"
         if self.token.is_set():
             return
-        if not saved and not image.isNull():
+        if not saved and not image.isNull() and not info.get("encrypted"):
             cache.put(key, data, image, self.token)
         length = size_text(size or 0)
         date = ""
@@ -117,7 +121,12 @@ class Load(QRunnable):
 
     def load(self):
         if self.location is not None:
-            self.virtual_load()
+            if self.unlock:
+                from archive_passwords import access
+                with access(self.controller.owner.passwords, self.token):
+                    self.virtual_load()
+            else:
+                self.virtual_load()
             return
         path = Path(self.path)
         info = os.lstat(self.path)
@@ -450,7 +459,7 @@ class SilicaPreview(QObject):
         self.popup.display(self.path,result,self.expanded,point)
 
     def eventFilter(self,obj,event):
-        if not self.enabled:
+        if not self.enabled or getattr(getattr(self.owner, "passwords", None), "prompting", False):
             return False
         kind = event.type()
         if kind == QEvent.KeyPress and obj.property("typeahead"):

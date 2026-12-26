@@ -136,6 +136,7 @@ class ArchiveDrag(QThread):
         super().__init__(view.pane.owner)
         self.view = view
         self.retry_close = False
+        self.passwords = view.pane.owner.passwords
         self.paths = paths
         self.origin = view.pane.path
         self.held = bool(QApplication.mouseButtons() & Qt.LeftButton)
@@ -181,7 +182,9 @@ class ArchiveDrag(QThread):
 
     def run(self):
         try:
-            self.prepared = archive_extract.prepare_drag(self.paths, self.stop)
+            from archive_passwords import access
+            with access(self.passwords, self.stop, interactive=False):
+                self.prepared = archive_extract.prepare_drag(self.paths, self.stop)
             if not self.stop.is_set():
                 self.encoded = encode_locations(self.paths)
                 self.urls = [QUrl.fromLocalFile(str(path)) for path in self.prepared]

@@ -110,7 +110,7 @@ class ArchiveChanged(ArchiveError):
 def _message_for_text(text):
     low = (text or "").lower()
     if any(token in low for token in ("passphrase", "password", "encrypted", "criptograf")):
-        return EncryptedArchive("Este arquivo compactado está protegido por senha, o que ainda não é suportado.")
+        return EncryptedArchive("Este arquivo compactado está protegido por senha.")
     if any(token in low for token in ("no such file", "não está", "no such")):
         return ArchiveGone("O arquivo compactado não está mais disponível.")
     if any(token in low for token in ("permission", "permiss")):
@@ -557,7 +557,10 @@ class ZipBackend(_Backend):
     @contextmanager
     def open_entry(self, entry):
         if entry.encrypted:
-            raise EncryptedArchive("Este arquivo está protegido por senha, o que ainda não é suportado.")
+            from archive_passwords import unlocked
+            with unlocked(self, entry) as stream:
+                yield stream
+            return
         fd, _ = _open_source(self.path, self.identity)
         with os.fdopen(fd, "rb") as stream:
             try:
@@ -855,7 +858,10 @@ class LibarchiveBackend(_Backend):
         if entry.kind != "file":
             raise ArchiveError("Este item não é um arquivo regular.")
         if entry.encrypted:
-            raise EncryptedArchive("Este arquivo está protegido por senha, o que ainda não é suportado.")
+            from archive_passwords import unlocked
+            with unlocked(self, entry) as stream:
+                yield stream
+            return
         lib = _library()
         handle, fd = _lib_open(lib, self.path, self.identity)
         stream = _LibarchiveMember(lib, handle, fd, entry)
@@ -968,7 +974,13 @@ def scan_archive(path, stop=None, use_cache=True):
         # O detector de conteúdo não deve transformar documentos ZIP em arquivos comuns.
         pass
     backend = _make_backend(path, fmt, fingerprint)
-    raw_entries = backend.scan(stop)
+    try:
+        raw_entries = backend.scan(stop)
+    except EncryptedArchive:
+        if fmt not in ("rar", "7z"):
+            raise
+        from archive_passwords import protected_listing
+        raw_entries = protected_listing(backend)
     if stop is not None and stop.is_set():
         raise Cancelled
     entries = []
@@ -1101,8 +1113,6 @@ def _materialize(key, catalog, node, stop=None, progress=None):
     if node.kind != "file":
         raise UnsupportedArchive("Este item não é um arquivo compactado.")
     entry = node.entry
-    if entry is not None and entry.encrypted:
-        raise EncryptedArchive("Este arquivo está protegido por senha, o que ainda não é suportado.")
     if entry is not None and entry.size is not None and entry.size > MAX_NESTED_BYTES:
         raise LimitExceeded("O arquivo compactado aninhado excede o limite seguro para navegação.")
     if entry is not None and suspicious_ratio(entry.size, entry.compressed_size):
@@ -1302,8 +1312,6 @@ def entry_format(location, stop=None, progress=None):
     if node.kind != "file":
         return None
     entry = node.entry
-    if entry is not None and entry.encrypted:
-        raise EncryptedArchive("Este arquivo está protegido por senha, o que ainda não é suportado.")
     with catalog.backend.open_entry(entry) as stream:
         head = stream.read(512)
     hint = _head_likely_archive(head, node.name)
@@ -1362,8 +1370,6 @@ def extract_to_temp(location, limit=None, stop=None, suffix="", progress=None):
     if node.kind != "file":
         raise UnsupportedArchive("Este item não é um arquivo regular.")
     entry = node.entry
-    if entry is not None and entry.encrypted:
-        raise EncryptedArchive("Este arquivo está protegido por senha, o que ainda não é suportado.")
     if entry is not None and entry.size is not None and entry.size > limit:
         raise LimitExceeded("O arquivo excede o limite seguro para esta operação.")
     if entry is not None and suspicious_ratio(entry.size, entry.compressed_size):

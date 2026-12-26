@@ -1,5 +1,12 @@
 # Desenvolvimento do Atlas
 
+## 2026-12-25 · Codex · Senhas em compactados
+
+- Em archive_dialog.py e atlas.py, diálogo Silica com exibição opcional da senha, nova tentativa, cancelamento e memória por identidade do arquivo até fechar a janela. Em archive_passwords.py e archives.py, leitura via entrada padrão do 7-Zip, fonte conferida por descritor e saída privada com limite de tempo e tamanho. Nenhum caminho interno é extraído pelo utilitário.
+- archive_tasks.py, archive_model.py, archive_extract.py, widgets.py, details.py e silica_preview.py integram abertura, cabeçalhos, extração, colagem, detalhes, arraste após desbloqueio e Espaço. Hover não pede senha. A abertura reutiliza o temporário validado para não decodificar o conteúdo duas vezes. Dependência opcional descrita em instalar.sh, README.md e docs/arquivos-compactados.md.
+- Em test_archive_ui.py passaram os casos de diálogo, cancelamento sem publicação parcial, nova tentativa, leitura de texto com Espaço, abertura externa simulada, lote ZIP AES e nomes ocultos 7z. RAR sem amostra de validação. A validação anterior à publicação ocupa espaço temporário adicional.
+- Validação final com Qt offscreen a 100% e 150%. Por escala passaram 103 testes do Atlas e 37 do Silica. Conferência adicional com diálogo real e Enter na listagem 7z cifrada e na prévia ampliada. Sintaxe do instalador verificada com bash -n.
+
 ## 2026-12-25 · Codex · AVIF e imagens grandes
 
 - Em `artwork.py`, a grade local e virtual inclui AVIF. Em `preview_worker.py`, a identificação por assinatura permite reconhecer também AVIF com extensão JPG. A leitura da imagem principal usa libheif e heif-thumbnailer no processo limitado, com saída em memfd. `instalar.sh` verifica o auxiliar opcional. O `README.md` registra limites e dependências.

@@ -219,8 +219,6 @@ class _Extraction:
         entry = node.entry
         if entry is None:
             raise archives.CorruptArchive("O arquivo compactado está corrompido ou incompleto.")
-        if entry.encrypted:
-            raise archives.EncryptedArchive("Este arquivo está protegido por senha, o que ainda não é suportado.")
         if entry.size is not None and entry.size > archives.MAX_ENTRY_BYTES:
             raise archives.LimitExceeded("Um arquivo selecionado excede o limite seguro de extração.")
         parent_parts, name = target_parts[:-1], target_parts[-1]
@@ -376,8 +374,6 @@ def _preflight(prepared, destination, stop, drag):
             entry = item.entry
             if entry is None:
                 raise archives.CorruptArchive("O arquivo compactado está corrompido ou incompleto.")
-            if entry.encrypted:
-                raise archives.EncryptedArchive("Este arquivo está protegido por senha, o que ainda não é suportado.")
             if entry.size is not None and entry.size > archives.MAX_ENTRY_BYTES:
                 raise archives.LimitExceeded("Um arquivo selecionado excede o limite seguro de extração.")
             if archives.suspicious_ratio(entry.size, entry.compressed_size):

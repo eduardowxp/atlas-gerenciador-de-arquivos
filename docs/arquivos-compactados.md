@@ -12,7 +12,7 @@ O Atlas navega por arquivos compactados como pastas virtuais somente leitura, se
 
 - Abra um arquivo compactado com duplo clique ou Enter. O conteúdo aparece como uma pasta virtual; a barra de endereços usa o formato `caminho/do/arquivo.zip!/pasta/item` e a interface indica **Arquivo compactado · somente leitura**.
 - Voltar, avançar, subir, abas, divisão de painéis e endereço digitado aceitam tanto caminhos reais quanto virtuais. Subir a partir da raiz do compactado (Alt+↑) volta ao diretório real que contém o arquivo.
-- Dentro de um compactado é possível entrar em pastas e abrir compactados aninhados. As camadas internas são materializadas sob demanda em um diretório temporário privado (`0700`, arquivos `0600`) e removidas ao fechar o Atlas. Entradas muito grandes, protegidas por senha ou com taxa de descompressão suspeita são recusadas com mensagem clara.
+- Dentro de um compactado é possível entrar em pastas e abrir compactados aninhados. As camadas internas são materializadas sob demanda em um diretório temporário privado (`0700`, arquivos `0600`) e removidas ao fechar o Atlas. Entradas muito grandes ou com taxa de descompressão suspeita são recusadas com mensagem clara.
 - A listagem usa o catálogo de metadados em segundo plano. Pastas vazias, nomes Unicode, nomes com `!` ou barra invertida, entradas duplicadas e milhares de itens são suportados. Duplicados recebem nomes determinísticos como `dup (2).txt`; nomes com `../`, caminho absoluto, letra de unidade, NUL ou profundidade excessiva são ignorados e contados nas propriedades.
 - Links simbólicos, links rígidos e arquivos especiais aparecem como itens não abertos e nunca são seguidos, criados ou extraídos.
 - Um observador (F5 também força a leitura) recarrega a pasta quando o compactado muda. Se o arquivo for removido ou alterado de modo incompatível durante a navegação, o Atlas avisa e retorna ao diretório real, descartando o histórico virtual inválido.
@@ -28,7 +28,7 @@ Dentro de um compactado, criar pasta, renomear, excluir, mover, colar, favoritar
 - **Abrir externamente** um arquivo virtual o extrai para uma cópia temporária privada sem bits de execução e entrega o caminho ao aplicativo padrão. Compactados aninhados são abertos como nova camada virtual. Executáveis reais (conteúdo executável ou extensões perigosas como `.desktop`, `.sh`, `.appimage`, `.exe`, `.bat`, `.run`) pedem confirmação antes; imagens, áudio, vídeo e PDF com bit de execução não pedem confirmação. O Atlas nunca executa o conteúdo diretamente.
 - **Pesquisar no arquivo compactado (Ctrl+F)** percorre nomes e pastas da camada atual em segundo plano. O resultado mostra o caminho interno, tamanho e tipo; escolher um item seleciona o arquivo na pasta correspondente e escolher uma pasta navega até ela. A lista exibe no máximo 1.000 resultados e pede para refinar a busca quando necessário.
 - **Detalhes (Alt+Enter)** mostram tamanho original e compactado, taxa de compressão quando fornecida pelo formato, tipo, modificação, permissões, proteção por senha, vínculo e avisos de entradas ignoradas, para um item, uma pasta ou uma seleção.
-- **Prévia**: o Silica Preview e as miniaturas da grade funcionam em arquivos virtuais compatíveis (imagens, PDF, vídeo, texto e código, entre outros), com limites próprios de tamanho; cada item é extraído para um temporário privado e removido depois. Pastas, links, executáveis reais, itens protegidos por senha e formatos incompatíveis ficam com ícone e informações básicas.
+- **Prévia**: o Silica Preview e as miniaturas da grade funcionam em arquivos virtuais compatíveis (imagens, PDF, vídeo, texto e código, entre outros), com limites próprios de tamanho; cada item é extraído para um temporário privado e removido depois. Pastas, links, executáveis reais, itens protegidos no hover e formatos incompatíveis ficam com ícone e informações básicas.
 
 ## Segurança e limites
 
@@ -36,7 +36,7 @@ Dentro de um compactado, criar pasta, renomear, excluir, mover, colar, favoritar
 - Limites padrão: até 200.000 entradas, nomes de até 4.096 bytes, 128 componentes de caminho, 2 GiB por entrada extraída, 8 GiB por operação de extração e 1 GiB para compactados aninhados. Entradas com mais de 16 MiB e proporção original/compactado acima de 1000:1 são tratadas como possível bomba de descompressão.
 - Antes de extrair, o Atlas confere o tamanho total, o espaço livre no destino e a identidade do compactado. Durante a extração, a origem é conferida periodicamente; se o arquivo mudar ou sumir, a operação é interrompida.
 - A extração usa descritores de diretório e `O_NOFOLLOW` em cada componente, temporários `0600` e publicação atômica (`renameat2`). Links simbólicos ou especiais no destino nunca são seguidos; permissões de execução, setuid e setgid não são preservadas.
-- Arquivos criptografados podem ser listados, mas a entrada de senha ainda não é suportada. Tentar abrir, pré-visualizar ou extrair conteúdo protegido exibe uma mensagem específica.
+- Para ZIP tradicional e AES, 7z e RAR compatíveis com o 7-Zip instalado, o Atlas pede a senha ao ler cabeçalhos cifrados, abrir, colar, extrair ou ampliar com Espaço. O campo permite revelar a senha. Esc cancela. Uma senha incorreta permite nova tentativa. Itens já concluídos em um lote são mantidos.
 - Pastas temporárias usam `XDG_RUNTIME_DIR/atlas-archives` quando disponível, com fallback para o diretório temporário do sistema, sempre com permissão privada. Resíduos próprios com mais de 24 horas são removidos ao iniciar o suporte a compactados.
 
 ## Arquitetura e extensão
@@ -59,7 +59,7 @@ Os testes de núcleo (`test_archives.py`) cobrem caminhos virtuais, formatos, li
 ## Limitações conhecidas
 
 - Não há criação, edição, exclusão ou renomeação dentro de compactados.
-- Senhas não podem ser digitadas na interface; arquivos protegidos apenas são identificados.
+- A senha validada fica na memória da janela por caminho e identidade do compactado. A senha vai pela entrada padrão do 7-Zip. Miniaturas e hover não pedem senha. Para arrastar, desbloqueie primeiro com Espaço ou abrindo o item. O leitor valida a saída em temporário privado antes de entregá-la, o que exige espaço adicional. Limites por leitura de 120 segundos e 32 MiB para a listagem de cabeçalhos protegidos. O suporte a RAR depende dos codecs disponíveis.
 - O arraste externo precisa de arquivos locais prontos antes de começar. O preparo permite cancelamento e limita a saída a 256 MiB. Para seleções maiores use Extrair seleção.
 - O catálogo em cache mantém até 8 compactados por identidade; alguns metadados de formatos externos (como RAR/7Z via libarchive) podem não informar tamanho compactado por entrada, deixando a taxa de compressão como indisponível.
 - O suporte a RAR/7Z depende de `libarchive.so.13` e dos filtros instalados no sistema.

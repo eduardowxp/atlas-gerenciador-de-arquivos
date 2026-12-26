@@ -7,6 +7,7 @@ import time
 from PySide6.QtCore import QStorageInfo, QThread, Signal
 
 import archive_extract
+from archive_passwords import access
 import archives
 from operations import Cancelled, explain
 
@@ -24,6 +25,7 @@ class ArchiveExtract(QThread):
         self.locations = list(locations)
         self.target = target
         self.all_contents = all_contents
+        self.passwords = parent.passwords
         self.stop = threading.Event()
 
     def ask(self, kind, source, target):
@@ -36,6 +38,10 @@ class ArchiveExtract(QThread):
         return result[0] if result else ("cancel", False)
 
     def run(self):
+        with access(self.passwords, self.stop):
+            self.execute()
+
+    def execute(self):
         try:
             def emit(key, value):
                 if key not in ("status", "log"):
@@ -57,6 +63,7 @@ class ArchivePrepare(QThread):
         self.action = action
         self.limit = limit
         self.suffix = suffix
+        self.passwords = parent.passwords
         self.stop = threading.Event()
         self.last = 0.0
         self.stage = "Preparando arquivo"
@@ -98,6 +105,10 @@ class ArchivePrepare(QThread):
         self.event.emit("open_ready", str(path))
 
     def run(self):
+        with access(self.passwords, self.stop, reuse_limit=self.limit):
+            self.execute()
+
+    def execute(self):
         try:
             import vfs
             provider = vfs.provider_for(self.location)

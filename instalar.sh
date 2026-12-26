@@ -11,6 +11,7 @@ test -f "$silica/pyproject.toml" || { echo "Defina SILICA_DIR para localizar o S
 /usr/bin/python3 -I -c 'from PIL import Image' || echo "Instale python3-pil para as miniaturas." >&2
 /usr/bin/python3 -I -c 'import mutagen' || echo "Instale python3-mutagen para consultar a duração do áudio." >&2
 test -x /usr/bin/heif-thumbnailer || echo "Instale heif-thumbnailer para exibir miniaturas AVIF."
+command -v 7zz >/dev/null || command -v 7z >/dev/null || echo "Instale 7-Zip para abrir compactados protegidos por senha." >&2
 command -v ffmpegthumbnailer >/dev/null || echo "Instale ffmpegthumbnailer para exibir miniaturas de vídeo." >&2
 if [[ ! -x "$venv/bin/python" ]]; then
     python3 -m venv "$venv"

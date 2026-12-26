@@ -96,6 +96,11 @@ class VirtualLoad(QRunnable):
         self.force = force
 
     def run(self):
+        from archive_passwords import access
+        with access(self.result.passwords, self.token):
+            self.execute()
+
+    def execute(self):
         try:
             from vfs import provider_for
             provider = provider_for(self.location)
@@ -122,6 +127,8 @@ class VirtualLoad(QRunnable):
                 return
             self.result.ready.emit(self.token, (catalog, ordered, search_index), None)
         except archives.Cancelled:
+            if not self.token.is_set():
+                self.result.ready.emit(self.token, None, "Desbloqueio cancelado.")
             return
         except archives.ArchiveError as error:
             if not self.token.is_set():
@@ -153,6 +160,7 @@ class VirtualFiles(QStandardItemModel):
         self.running = False
         self.column, self.order = 0, Qt.AscendingOrder
         self.result = VirtualResult()
+        self.result.passwords = pane.owner.passwords
         self.result.ready.connect(self.apply)
         self.cancel = [self.token]
         self.destroyed.connect(lambda *_, active=self.cancel: active[0].set())

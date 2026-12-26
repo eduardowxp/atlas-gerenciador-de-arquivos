@@ -147,7 +147,7 @@ class DetailsDialog(Confirm):
             if data.get("link"):
                 field("Aponta para", data["link"])
             if data.get("encrypted"):
-                field("Proteção", "Senha (ainda não suportada)")
+                field("Proteção", "Senha")
             if data.get("skipped"):
                 field("Observação",
                       f"{data['skipped']} entrada(s) insegura(s) ignorada(s) na listagem.")
