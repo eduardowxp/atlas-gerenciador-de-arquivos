@@ -590,6 +590,8 @@ class Pane(QWidget):
         self.address.setCursorPosition(len(text))
 
     def go(self, path, remember=True, force=False):
+        if self.owner.drag_task and self.owner.drag_task.view in (self.stack.widget(0), self.stack.widget(1)):
+            self.owner.drag_task.stop.set()
         self.owner.silica_preview.cancel()
         if isinstance(path, str):
             try:
@@ -839,6 +841,7 @@ class Atlas(Window):
                 self.preferences.remove(key)
         self.show_hidden = self.preferences.value("hidden",False,type=bool)
         self.transfer = self.operation = None
+        self.drag_task = None
         self.disk_data = []
         self.scanner = QProcess(self)
         self.scanner.finished.connect(self.scanned)
@@ -1863,6 +1866,11 @@ class Atlas(Window):
         self.scan()
 
     def closeEvent(self,event):
+        if self.drag_task:
+            self.drag_task.stop.set()
+            self.drag_task.retry_close = True
+            event.ignore()
+            return
         if self.transfer or self.operation:
             self.message("Aguarde a operação ou cancele antes de fechar.")
             event.ignore()

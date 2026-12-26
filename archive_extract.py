@@ -100,6 +100,7 @@ class _Extraction:
         self.total = 0
         self.done = 0
         self.written_total = 0
+        self.drag = False
         self.last_emit = 0.0
         self.root_fd = None
         self.origins = {}
@@ -261,6 +262,8 @@ class _Extraction:
                         if entry.size is not None and written > entry.size:
                             raise archives.CorruptArchive("O arquivo compactado está corrompido ou incompleto.")
                         self.written_total += len(chunk)
+                        if self.drag and self.written_total > DRAG_LIMIT:
+                            raise archives.LimitExceeded(DRAG_TOO_LARGE)
                         if self.written_total > archives.MAX_TOTAL_EXTRACT:
                             raise archives.LimitExceeded("A extração excede o limite seguro total de dados.")
                         self.done += len(chunk)
@@ -337,13 +340,15 @@ class _Extraction:
             self.ignored_special += 1
 
 
-def _collect_roots(locations, all_contents):
+def _collect_roots(locations, all_contents, stop):
     """Devolve raízes (node, catálogo, topo, local raiz) e catálogos usados."""
     prepared = []
     for location in locations:
         if not isinstance(location, vfs.VirtualPath):
             raise ValueError("A extração aceita apenas origens dentro de arquivos compactados.")
-        catalog, node = archives.node_for_location(location)
+        if stop.is_set():
+            raise Cancelled
+        catalog, node = archives.node_for_location(location, stop)
         if all_contents:
             if not node.is_dir:
                 raise archives.UnsupportedArchive("Este item não é uma pasta.")
@@ -354,11 +359,15 @@ def _collect_roots(locations, all_contents):
     return prepared
 
 
-def _preflight(prepared, destination):
+def _preflight(prepared, destination, stop, drag):
     count = total = ignored = 0
     known = True
     for node, top, catalog, location in prepared:
+        if drag and node.kind not in ("dir","file"):
+            raise archives.ArchiveError("Links e arquivos especiais não podem ser arrastados.")
         for _, item in node.walk(top):
+            if stop.is_set():
+                raise Cancelled
             if item.kind == "dir":
                 continue
             if item.kind != "file":
@@ -379,6 +388,8 @@ def _preflight(prepared, destination):
                 known = False
             else:
                 total += entry.size
+                if drag and total > DRAG_LIMIT:
+                    raise archives.LimitExceeded(DRAG_TOO_LARGE)
     if total > archives.MAX_TOTAL_EXTRACT:
         raise archives.LimitExceeded("A extração excede o limite seguro total de dados.")
     if known and total > archives.free_space(destination):
@@ -389,74 +400,61 @@ def _preflight(prepared, destination):
 DRAG_LIMIT = 256 << 20
 
 
-def prepare_drag(locations, stop=None):
-    """Materializa uma seleção virtual em cópia temporária privada para arrastar.
+DRAG_TOO_LARGE = "A seleção é grande demais para arrastar. Use Extrair seleção…"
 
-    O limite evita bloquear a interface com seleções muito grandes. O
-    resultado são caminhos reais prontos para a área de transferência de
-    arraste, removidos na limpeza do armazenamento temporário do Atlas.
-    """
+
+def prepare_drag(locations, stop=None):
+    """Materialize uma vez, conservando só o resultado final do trabalho."""
+    stop = stop or threading.Event()
     locations = list(locations)
     if not locations:
         raise archives.ArchiveError("Nenhum item selecionado para arrastar.")
-    total = 0
-    for location in locations:
-        _, node = archives.node_for_location(location)
-        if node.kind not in ("dir", "file"):
-            raise archives.ArchiveError("Links e arquivos especiais não podem ser arrastados.")
-        for _, item in node.walk():
-            if item.kind != "file" or item.entry is None:
-                continue
-            if item.entry.encrypted:
-                raise archives.EncryptedArchive(
-                    "Este arquivo está protegido por senha, o que ainda não é suportado.")
-            if item.entry.size:
-                total += item.entry.size
-                if total > DRAG_LIMIT:
-                    raise archives.LimitExceeded(
-                        "A seleção é grande demais para arrastar. Use Extrair seleção…")
-    root = Path(tempfile.mkdtemp(prefix="drag-", dir=str(archives.TEMP.directory())))
-    os.chmod(root, 0o700)
-    events = []
-    stop = stop or threading.Event()
-    extract_job(locations, root, stop, lambda key, value: events.append((key, value)),
-                ask=None, all_contents=False)
-    status, message = events[-1] if events else ("error", "Não foi possível preparar o arraste.")
-    if status == "error":
-        shutil.rmtree(root, ignore_errors=True)
-        raise archives.ArchiveError(message)
-    if status == "cancelled":
-        shutil.rmtree(root, ignore_errors=True)
+    if stop.is_set():
         raise Cancelled
-    paths = []
-    for location in locations:
-        try:
-            _, node = archives.node_for_location(location)
-        except archives.ArchiveError:
-            continue
-        candidate = root / node.name
-        if os.path.lexists(candidate):
-            paths.append(candidate)
-    if not paths:
+    result = None
+
+    def receive(key, value):
+        nonlocal result
+        if key in ("error", "success", "cancelled"):
+            result = key, value
+
+    root = Path(tempfile.mkdtemp(prefix="drag-", dir=str(archives.TEMP.directory())))
+    try:
+        extract_job(locations, root, stop, receive, drag=True)
+        if stop.is_set() or (result and result[0] == "cancelled"):
+            raise Cancelled
+        if not result or result[0] != "success":
+            raise archives.ArchiveError(result[1] if result else "Não foi possível preparar o arraste.")
+        paths = []
+        for location in locations:
+            if stop.is_set():
+                raise Cancelled
+            candidate = root / location.name
+            if candidate.parent == root and candidate.exists():
+                paths.append(candidate)
+        if not paths:
+            raise archives.ArchiveError("Nenhum item pôde ser preparado para arrastar.")
+        return paths
+    except Exception:
         shutil.rmtree(root, ignore_errors=True)
-        raise archives.ArchiveError("Nenhum item pôde ser preparado para arrastar.")
-    return paths
+        raise
 
 
-def extract_job(locations, destination, stop, emit, ask=None, all_contents=False, filesystem=""):
+def extract_job(locations, destination, stop, emit, ask=None, all_contents=False, filesystem="", *, drag=False):
     """Extrai itens virtuais para um diretório real, emitindo eventos de progresso."""
     job = None
     try:
         destination = Path(destination)
         if not destination.is_dir() or not os.access(destination, os.W_OK | os.X_OK):
             raise PermissionError(errno.EACCES, "destino", str(destination))
-        prepared = _collect_roots(locations, all_contents)
+        prepared = _collect_roots(locations, all_contents, stop)
         job = _Extraction(stop, emit, ask, filesystem, destination)
+        job.drag = drag
         for _, _, catalog, location in prepared:
             path = str(location.source)
             if path not in job.origins:
                 job.origins[path] = _origin_identity(location)
-        count, total, ignored = _preflight(prepared, destination)
+        count, total, ignored = _preflight(prepared, destination, stop, drag)
         job.count, job.total = count, total
         job.catalogs = {}
         for node, top, catalog, location in prepared:

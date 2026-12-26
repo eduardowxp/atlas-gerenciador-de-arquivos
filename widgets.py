@@ -1,14 +1,16 @@
 """Navegação de destino e arraste de arquivos no Atlas."""
 from pathlib import Path
 import os
-from PySide6.QtCore import QPoint, QDir, QMimeData, QSize, Qt, QUrl, QTimer
+import shutil
+import threading
+from PySide6.QtCore import (QEvent, QPoint, QDir, QMimeData, QSize, Qt, QUrl, QTimer,
+                            QThread, QThreadPool, Slot)
 from PySide6.QtGui import QColor, QDrag, QPainter
-from PySide6.QtWidgets import (QAbstractItemView, QDialog, QFileSystemModel, QHBoxLayout,
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QDialog, QFileSystemModel, QHBoxLayout,
     QListView, QListWidget, QListWidgetItem, QTreeView, QWidget)
 from silica4 import Dark, drag_preview, Button, Field, Confirm, label
 from artwork import folder, COLORS
 import archive_extract
-import archives
 from operations import Cancelled
 from vfs import (VIRTUAL_MIME, decode_locations, encode_locations, is_virtual,
                  location_for_index, real_directory)
@@ -127,6 +129,93 @@ class Destination(Confirm):
             super().accept()
 
 
+class ArchiveDrag(QThread):
+    """Prepare os arquivos no leitor e inicie o arraste nativo na thread da janela."""
+
+    def __init__(self, view, paths):
+        super().__init__(view.pane.owner)
+        self.view = view
+        self.retry_close = False
+        self.paths = paths
+        self.origin = view.pane.path
+        self.held = bool(QApplication.mouseButtons() & Qt.LeftButton)
+        self.stop = threading.Event()
+        self.prepared = []
+        self.error = ""
+        self.finished.connect(self.complete)
+        self.hint = QTimer(self, singleShot=True, interval=150)
+        self.hint.timeout.connect(self.show_hint)
+
+    def begin(self):
+        self.parent().drag_task = self
+        self.view.destroyed.connect(self.view_destroyed)
+        self.view.selectionModel().selectionChanged.connect(self.cancel)
+        self.view.model().rowsAboutToBeRemoved.connect(self.cancel)
+        QApplication.instance().installEventFilter(self)
+        self.hint.start()
+        self.start()
+
+    @Slot()
+    def cancel(self):
+        self.stop.set()
+
+    @Slot()
+    def view_destroyed(self):
+        self.cancel()
+        self.view = None
+
+    def show_hint(self):
+        if not self.stop.is_set():
+            self.view.pane.status.setText("Preparando arraste…   ·   Esc para cancelar")
+
+    def eventFilter(self, obj, event):
+        kind = event.type()
+        if kind == QEvent.KeyPress and event.key() == Qt.Key_Escape:
+            self.stop.set()
+            return True
+        if ((kind == QEvent.MouseButtonRelease and event.button() == Qt.LeftButton)
+                or (obj is self.view and kind == QEvent.Hide)
+                or (obj is self.parent() and kind == QEvent.WindowDeactivate)):
+            self.stop.set()
+        return False
+
+    def run(self):
+        try:
+            self.prepared = archive_extract.prepare_drag(self.paths, self.stop)
+            if not self.stop.is_set():
+                self.encoded = encode_locations(self.paths)
+                self.urls = [QUrl.fromLocalFile(str(path)) for path in self.prepared]
+        except Cancelled:
+            self.stop.set()
+        except Exception as error:
+            self.error = str(error) or "Não foi possível preparar o arraste."
+
+    @Slot()
+    def complete(self):
+        QApplication.instance().removeEventFilter(self)
+        self.hint.stop()
+        owner = self.parent()
+        owner.drag_task = None
+        self.deleteLater()
+        if self.view is not None:
+            self.view.pane.count()
+        if self.retry_close:
+            owner.close()
+            return
+        if self.error and not self.stop.is_set():
+            owner.message(self.error)
+        if self.held and not (QApplication.mouseButtons() & Qt.LeftButton):
+            self.stop.set()
+        if (self.prepared and not self.error and not self.stop.is_set()
+                and self.view.pane.path == self.origin and self.view.isVisible()):
+            result = self.view.launch_drag(self.paths, self)
+            if result != Qt.IgnoreAction:
+                return
+        if self.prepared:
+            root = self.prepared[0].parent
+            QThreadPool.globalInstance().start(lambda: shutil.rmtree(root, ignore_errors=True))
+
+
 class FileDrag:
     def enable_drop(self,pane):
         self.pane = pane
@@ -140,25 +229,21 @@ class FileDrag:
 
     def startDrag(self,actions):
         self.pane.owner.silica_preview.cancel()
+        if self.pane.owner.drag_task is not None:
+            return
         paths = self.pane.selection()
         if not paths:
             return
+        if is_virtual(paths[0]):
+            ArchiveDrag(self, paths).begin()
+            return
+        self.launch_drag(paths)
+
+    def launch_drag(self, paths, prepared=None):
         mime = QMimeData()
-        virtual = [path for path in paths if is_virtual(path)]
-        if virtual:
-            try:
-                prepared = archive_extract.prepare_drag(virtual)
-            except archives.ArchiveError as error:
-                self.pane.owner.message(str(error))
-                return
-            except Cancelled:
-                self.pane.owner.message("Preparação do arraste cancelada.")
-                return
-            except (OSError, ValueError) as error:
-                self.pane.owner.message(str(error) or "Não foi possível preparar o arraste.")
-                return
-            mime.setUrls([QUrl.fromLocalFile(str(path)) for path in prepared])
-            mime.setData(VIRTUAL_MIME, encode_locations(virtual))
+        if prepared:
+            mime.setUrls(prepared.urls)
+            mime.setData(VIRTUAL_MIME, prepared.encoded)
         else:
             mime.setUrls([QUrl.fromLocalFile(str(path)) for path in paths])
         drag = QDrag(self)
@@ -167,8 +252,11 @@ class FileDrag:
         if icon and not icon.isNull():
             drag.setPixmap(drag_preview(icon))
             drag.setHotSpot(QPoint(8,8))
-        drag.exec(Qt.CopyAction|Qt.MoveAction, Qt.CopyAction)
-        drag.deleteLater()
+        try:
+            actions = Qt.CopyAction if prepared else Qt.CopyAction | Qt.MoveAction
+            return drag.exec(actions, Qt.CopyAction)
+        finally:
+            drag.deleteLater()
 
     def destination(self,event):
         if is_virtual(self.pane.path):

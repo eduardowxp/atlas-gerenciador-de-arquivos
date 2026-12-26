@@ -1157,10 +1157,10 @@ def resolve_catalog(source, layers=(), stop=None, use_cache=True):
     return catalog
 
 
-def node_for_location(location):
+def node_for_location(location, stop=None):
     if not isinstance(location, vfs.VirtualPath):
         raise ValueError("O local não é virtual.")
-    catalog = resolve_catalog(location.source, location.layers)
+    catalog = resolve_catalog(location.source, location.layers, stop)
     node = catalog.node(location.parts)
     if node is None:
         raise ArchiveGone("Este item não está mais disponível dentro do arquivo compactado.")

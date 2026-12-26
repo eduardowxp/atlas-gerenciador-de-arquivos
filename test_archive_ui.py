@@ -6,6 +6,7 @@ import stat
 import subprocess
 import tempfile
 import time
+import threading
 import unittest
 from unittest.mock import patch
 import zipfile
@@ -329,6 +330,7 @@ class ArchiveUITests(unittest.TestCase):
         view, index = self.select(pane, file_location)
         with patch("widgets.QDrag") as drag_class:
             view.startDrag(Qt.CopyAction)
+            self.wait(lambda: w.drag_task is None)
             self.assertTrue(drag_class.return_value.exec.called)
             mime = drag_class.return_value.setMimeData.call_args.args[0]
         self.assertTrue(mime.hasFormat(VIRTUAL_MIME))
@@ -379,6 +381,64 @@ class ArchiveUITests(unittest.TestCase):
         self.assertFalse(vfs.is_virtual(dialog.path))
         self.assertEqual(dialog.path, self.dest)
         dialog.deleteLater()
+
+    def test_drag_preparation_cancel(self):
+        path = self.make_zip(entries={"a.txt": b"teste"})
+        w = self.window()
+        pane, _ = self.open_archive(w, path)
+        location = VirtualPath(path, (), ("a.txt",))
+        view, _ = self.select(pane, location)
+        root = archives.TEMP.directory()
+        entered = threading.Event()
+        original = archive_extract._preflight
+
+        def slow(prepared, destination, stop, drag):
+            entered.set()
+            stop.wait(3)
+            return original(prepared, destination, stop, drag)
+
+        with patch("archive_extract._preflight", side_effect=slow), patch("widgets.QDrag") as drag:
+            for operation in ("esc", "release", "navigate", "close"):
+                if operation == "close":
+                    pane, _ = self.open_archive(w, path)
+                    view, _ = self.select(pane, location)
+                entered.clear()
+                view.startDrag(Qt.CopyAction)
+                self.wait(entered.is_set)
+                self.wait(lambda: "Preparando arraste" in pane.status.text())
+                self.assertTrue(w.drag_task.isRunning())
+                if operation == "esc":
+                    QTest.keyClick(view, Qt.Key_Escape)
+                elif operation == "release":
+                    QTest.mouseRelease(view.viewport(), Qt.LeftButton)
+                elif operation == "navigate":
+                    pane.go(self.dest)
+                else:
+                    w.close()
+                self.wait(lambda: w.drag_task is None)
+                self.assertFalse(list(root.glob("drag-*")))
+                self.assertNotIn("Preparando arraste", pane.status.text())
+                drag.assert_not_called()
+        self.assertFalse(w.isVisible())
+
+    def test_drag_cancel_after_preparation(self):
+        path = self.make_zip(entries={"a.txt": b"teste"})
+        w = self.window()
+        pane, _ = self.open_archive(w, path)
+        view, _ = self.select(pane, VirtualPath(path, (), ("a.txt",)))
+        root = archives.TEMP.directory()
+        with patch("widgets.QDrag") as drag:
+            drag.return_value.exec.return_value = Qt.IgnoreAction
+            view.startDrag(Qt.CopyAction)
+            self.wait(lambda: w.drag_task is None)
+            drag.return_value.exec.assert_called_once_with(Qt.CopyAction, Qt.CopyAction)
+            self.wait(lambda: not list(root.glob("drag-*")))
+        with patch("archive_extract.DRAG_LIMIT", 2), patch("widgets.QDrag") as drag:
+            view.startDrag(Qt.CopyAction)
+            self.wait(lambda: w.drag_task is None)
+            self.assertIn("grande demais", w.info.text())
+            self.assertFalse(list(root.glob("drag-*")))
+            drag.assert_not_called()
 
     def test_nested_open_preview_details_search_and_errors(self):
         inner = self.make_zip("interno.zip", {"dentro.txt": b"aninhado"},

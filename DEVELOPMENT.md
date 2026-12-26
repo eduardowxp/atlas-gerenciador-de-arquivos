@@ -1,5 +1,11 @@
 # Desenvolvimento do Atlas
 
+## 2026-12-25 · Codex · Arraste de itens virtuais
+
+- `widgets.py` e `atlas.py` preparam a seleção em uma thread de trabalho. O Qt inicia o arraste de cópia na thread gráfica quando os arquivos estão prontos. O painel mostra uma dica após 150 ms. Soltar antes do início, Esc, sair da origem ou fechar a janela cancela a tarefa. O fechamento aguarda o término sem bloquear eventos.
+- `archives.py` e `archive_extract.py` propagam o cancelamento à consulta do catálogo e à pré-verificação. O limite de 256 MiB vale também para os bytes realmente escritos. A preparação deixa de percorrer toda a árvore duas vezes antes de extrair e de reter todos os eventos de progresso. Temporários de operações canceladas são descartados.
+- `docs/arquivos-compactados.md` e `test_archive_ui.py` cobrem o novo fluxo. Os três testes focados e a suíte de 97 testes passaram em Qt offscreen na repetição. A primeira execução completa terminou com falha de segmentação sem diagnóstico. Verificar estabilidade nas duas escalas. O destino externo do arraste nativo não foi testado em sessão gráfica real.
+
 ## 2026-12-25 · Codex · Primeira tecla da seleção incremental
 
 - Objetivo e decisão. Tirar a normalização de nomes da thread gráfica. Os leitores de pastas grandes e compactados entregam uma tupla na ordem da listagem, descartada junto com ela. Diretórios pequenos seguem sob demanda. Há um custo adicional de CPU e memória durante a listagem, mesmo sem digitação.
