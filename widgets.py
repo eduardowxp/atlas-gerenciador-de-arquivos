@@ -331,6 +331,28 @@ class Grid(FileDrag,QListView):
 
 
 class Details(FileDrag,QTreeView):
+    _auto_widths = None
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if not self.model() or event.size().width() == event.oldSize().width():
+            return
+        # Respeite ajustes manuais e deixe a data ocupar o espaço restante.
+        current = tuple(self.columnWidth(i) for i in range(3))
+        if self._auto_widths is not None and current != self._auto_widths:
+            return
+        fm = self.fontMetrics()
+        date = fm.horizontalAdvance("00/00/0000 00:00") + 18
+        size = max(95, fm.horizontalAdvance("Tamanho") + 28)
+        available = self.viewport().width() - date - size
+        kind = min(125, max(62, available//3))
+        name = min(235, max(104, available-kind))
+        self.setTextElideMode(Qt.ElideLeft if name < 175 else Qt.ElideMiddle)
+        self._auto_widths = (name, size, kind)
+        for column, width in enumerate(self._auto_widths):
+            self.setColumnWidth(column, width)
+
+
     def drawRow(self, painter, option, index):
         # Uma faixa contínua sob todas as colunas, inclusive ao rolar na horizontal.
         if index.row() % 2 == 0 and not self.selectionModel().isSelected(index):

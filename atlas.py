@@ -208,9 +208,6 @@ class Pane(QWidget):
             view.installEventFilter(self)
             owner.silica_preview.attach(view)
             self.stack.addWidget(view)
-        tree.setColumnWidth(0,235)
-        tree.setColumnWidth(1,95)
-        tree.setColumnWidth(2,125)
         tree.header().setSectionsClickable(True)
         tree.header().setSortIndicatorShown(True)
         tree.header().setSortIndicator(0,Qt.AscendingOrder)
@@ -978,6 +975,7 @@ class Atlas(Window):
         rgb = "32,56,65" if self.light else Dark.control_rgb
         ink = "#263e4c" if self.light else Dark.text
         soft = "#516671" if self.light else Dark.muted
+        section = "#354e5b" if self.light else soft
         selection = "rgba(65,123,162,38)" if self.light else Dark.accent
         edge = "rgba(65,123,162,98)" if self.light else Dark.border
         match = "rgba(47,102,138,62)" if self.light else Dark.match
@@ -988,7 +986,7 @@ class Atlas(Window):
         QPushButton#placeName {{color:{soft};text-align:left;padding:3px 8px}}
         QPushButton#placeName[currentPane="true"] {{color:{ink}}}
         QLabel#atlasCaption {{font-size:15px;font-weight:600}}
-        QLabel#section {{font-size:12px;font-weight:600;letter-spacing:1px;color:{soft};padding:4px 10px}}
+        QLabel#section {{font-size:12px;font-weight:600;letter-spacing:1px;color:{section};padding:4px 10px}}
         QToolButton:focus, QPushButton#placeName:focus {{border:1px solid {soft}}}
         QListWidget#side::item:selected {{background:{selection};border-color:{edge};color:{ink};font-weight:600}}
         QTabBar::tab {{color:{soft};padding:3px 10px;border-radius:11px;margin:1px}}

@@ -297,6 +297,48 @@ class Tests(unittest.TestCase):
             view.clearSelection()
             self.assertEqual(sample(first),stripe)
 
+    def test_compact_columns_and_section_contrast(self):
+        from PySide6.QtWidgets import QLabel
+        from silica4 import Dark
+        from silica4.grid import caption_lines
+
+        def luminance(color):
+            def linear(value):
+                return value / 12.92 if value <= .04045 else ((value + .055) / 1.055)**2.4
+            return sum(k*linear(v) for k,v in zip((.2126,.7152,.0722),color.getRgbF()))
+
+        w = self.window()
+        w.set_dense(True)
+        pane = w.pane()
+        pane.mode(1)
+        view = pane.stack.currentWidget()
+        for light in (True,False):
+            w.set_light(light)
+            for width in (730,780,1180):
+                w.resize(width,520)
+                QTest.qWait(50)
+                self.assertEqual(view.horizontalScrollBar().maximum(),0)
+                self.assertGreaterEqual(view.columnWidth(3),
+                    view.fontMetrics().horizontalAdvance("00/00/0000 00:00")+12)
+                self.assertEqual(view.textElideMode(),Qt.ElideLeft if width<800 else Qt.ElideMiddle)
+            label = w.findChild(QLabel,"section")
+            foreground = label.palette().windowText().color()
+            if not light:
+                self.assertEqual(foreground.name(),Dark.muted.lower())
+            pos = label.mapTo(w,QPoint(label.width()-16,label.height()//2))
+            image = w.grab().toImage()
+            background = image.pixelColor(pos*image.devicePixelRatio())
+            low,high = sorted((luminance(foreground),luminance(background)))
+            self.assertGreaterEqual((high+.05)/(low+.05),4.5)
+        view.setColumnWidth(0,290)
+        w.resize(1050,550)
+        QTest.qWait(50)
+        self.assertEqual(view.columnWidth(0),290)
+        for name, suffix in (("documento-0.txt",".txt"),("relatório-final.tar.gz",".tar.gz")):
+            lines = caption_lines(name,view.font(),view.fontMetrics().horizontalAdvance(name)-2)
+            self.assertEqual("".join(lines), name)
+            self.assertTrue(lines[-1].endswith(suffix))
+
     def test_shared_grid_and_header(self):
         from silica4 import GridDelegate
         w = self.window()

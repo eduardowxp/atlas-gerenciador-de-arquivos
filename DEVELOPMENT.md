@@ -1,5 +1,11 @@
 # Desenvolvimento do Atlas
 
+## 2026-12-25 · Codex · Acabamento da lista e validação integrada
+
+- Em `atlas.py`, o tom dos títulos da lateral clara passa a `#354e5b`. Contraste medido de 5,44:1 sobre `#bfced5` no modo opaco. O escuro segue usando `Dark.muted`.
+- Em `widgets.py`, as larguras automáticas reservam espaço para a data. Em colunas estreitas, as reticências à esquerda preservam a numeração final de arquivos parecidos. O ajuste manual tem precedência. Painéis muito estreitos mantêm rolagem horizontal.
+- Em `test_atlas.py`, cobertura para 730, 780 e 1180 px, ajustes manuais, contraste e as extensões simples e compostas já preservadas pela grade compartilhada.
+- Qt offscreen a 100% e 150% em configurações isoladas. Todos os 98 testes do Atlas e 37 do Silica 4 passaram em cada escala. A falha de segmentação intermediária não se repetiu nas três execuções completas seguintes com faulthandler. A causa permanece desconhecida. Observar estabilidade em uso contínuo e confirmar o arraste para aplicativos externos no desktop.
 ## 2026-12-25 · Codex · Arraste de itens virtuais
 
 - `widgets.py` e `atlas.py` preparam a seleção em uma thread de trabalho. O Qt inicia o arraste de cópia na thread gráfica quando os arquivos estão prontos. O painel mostra uma dica após 150 ms. Soltar antes do início, Esc, sair da origem ou fechar a janela cancela a tarefa. O fechamento aguarda o término sem bloquear eventos.
