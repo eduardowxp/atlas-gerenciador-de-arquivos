@@ -1,5 +1,11 @@
 # Desenvolvimento do Atlas
 
+## 2026-12-25 · Codex · Cópia do caminho pelo menu de contexto
+
+- Em atlas.py, o campo de localização preserva a seleção quando o menu assume temporariamente o foco. Antes, o Atlas ocultava o campo antes da ação Copiar e a área de transferência mantinha o texto antigo.
+- Em test_atlas.py, o teste de regressão falhou na versão anterior e passou com a correção. Cobre a colagem em outro campo, cópia parcial, Ctrl+V e Esc. Confirmada também a leitura por outro processo com xclip em X11 isolado (Xephyr). O teste offscreen reativa a janela para testar os atalhos separadamente após o fechamento do menu.
+- Validação final em 100% e 150% com Qt offscreen. Por escala passaram 104 testes do Atlas e 37 do Silica.
+
 ## 2026-12-25 · Codex · Senhas em compactados
 
 - Em archive_dialog.py e atlas.py, diálogo Silica com exibição opcional da senha, nova tentativa, cancelamento e memória por identidade do arquivo até fechar a janela. Em archive_passwords.py e archives.py, leitura via entrada padrão do 7-Zip, fonte conferida por descritor e saída privada com limite de tempo e tamanho. Nenhum caminho interno é extraído pelo utilitário.

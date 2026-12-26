@@ -476,7 +476,8 @@ class Pane(QWidget):
         if obj is self.location_box and kind == QEvent.Resize and self.path:
             self.fit_title()
         if obj is self.address:
-            if kind==QEvent.FocusOut:
+            # O menu de contexto assume o foco enquanto usa a seleção do campo.
+            if kind == QEvent.FocusOut and event.reason() != Qt.PopupFocusReason:
                 self.location_box.setCurrentWidget(self.place_name)
             elif kind==QEvent.KeyPress and event.key()==Qt.Key_Escape:
                 self.stack.currentWidget().setFocus()

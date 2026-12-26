@@ -222,6 +222,47 @@ class Tests(unittest.TestCase):
             self.app.processEvents()
             self.assertEqual(w.tabs.height(), height)
 
+    def test_address_clipboard(self):
+        from PySide6.QtCore import QTimer
+        from PySide6.QtGui import QContextMenuEvent
+        from PySide6.QtWidgets import QLineEdit
+
+        w = self.window()
+        pane = w.pane()
+        field = pane.address
+        clipboard = self.app.clipboard()
+        self.addCleanup(clipboard.clear)
+        clipboard.setText("anterior")
+        QTest.mouseClick(pane.place_name, Qt.LeftButton)
+
+        def copy_from_menu():
+            menu = self.app.activePopupWidget()
+            if menu:
+                action = next(a for a in menu.actions() if a.objectName() == "edit-copy")
+                action.trigger()
+                menu.close()
+
+        pos = field.rect().center()
+        QTimer.singleShot(75, copy_from_menu)
+        self.app.sendEvent(field, QContextMenuEvent(
+            QContextMenuEvent.Mouse, pos, field.mapToGlobal(pos)))
+        self.app.processEvents()
+        self.wait(lambda: self.app.activePopupWidget() is None)
+        target = QLineEdit()
+        target.paste()
+        self.assertEqual(target.text(), str(self.root))
+        w.activateWindow()
+        pane.edit_path()
+        self.wait(field.hasFocus)
+        field.setSelection(1, 3)
+        QTest.keyClick(field, Qt.Key_C, Qt.ControlModifier)
+        self.assertEqual(clipboard.text(), str(self.root)[1:4])
+        field.selectAll()
+        QTest.keyClick(field, Qt.Key_V, Qt.ControlModifier)
+        self.assertEqual(field.text(), clipboard.text())
+        QTest.keyClick(field, Qt.Key_Escape)
+        self.assertTrue(pane.place_name.isVisible())
+
     def test_compact_split_location(self):
         w = self.window()
         w.resize(730,490)
