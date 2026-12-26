@@ -1,11 +1,26 @@
 """Seleção incremental de arquivos pelo nome, sem esconder nem recarregar itens."""
+import re
 import unicodedata
+
+_ASCII_SEPARATORS = re.compile(r"[^a-z0-9]+")
 
 
 def normalize(text):
     """Caixa e acentos ignorados; separadores e pontuação não participam."""
+    if text.isascii():
+        return _ASCII_SEPARATORS.sub("", text.lower())
     text = unicodedata.normalize("NFKD", text).casefold()
     return "".join(char for char in text if char.isalnum())
+
+
+def build_index(names, stop):
+    """Prepare os nomes na ordem final da listagem, fora da thread gráfica."""
+    result = []
+    for name in names:
+        if stop.is_set():
+            return ()
+        result.append(normalize(name))
+    return tuple(result)
 
 
 class IncrementalSearch:

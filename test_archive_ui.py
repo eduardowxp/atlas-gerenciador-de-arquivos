@@ -659,7 +659,9 @@ class ArchiveUITests(unittest.TestCase):
         pane, location = self.open_archive(w, path)
         view = pane.stack.currentWidget()
         view.setFocus()
+        self.assertEqual(len(pane.model.search_index), pane.model.rowCount())
         QTest.keyClicks(view, "videos-de natal2")
+        self.assertIs(pane.typeahead.index, pane.model.search_index)
         self.assertTrue(pane.typeahead.active)
         self.assertEqual(pane.typeahead.query, "videos-de natal2")
         self.assertEqual(pane.selection(), [

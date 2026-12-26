@@ -286,16 +286,11 @@ class Pane(QWidget):
         self.model.sort(column, order)
 
     def _typeahead_names(self):
-        if self.model is self.large:
-            names = list(self.model.names)
-        elif self.model is self.virtual:
-            names = [node.name for node in self.model.nodes]
-        else:
-            view = self.stack.currentWidget()
-            root = view.rootIndex()
-            names = [self.model.fileName(self.model.index(row, 0, root))
-                     for row in range(self.model.rowCount(root))]
-        return [normalize(name) for name in names]
+        if self.model is self.large or self.model is self.virtual:
+            return self.model.search_index
+        root = self.stack.currentWidget().rootIndex()
+        return tuple(normalize(self.model.fileName(self.model.index(row, 0, root)))
+                     for row in range(self.model.rowCount(root)))
 
     def _typeahead_rows(self):
         if self._typeahead_index is None:

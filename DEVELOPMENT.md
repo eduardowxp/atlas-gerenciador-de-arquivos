@@ -1,5 +1,12 @@
 # Desenvolvimento do Atlas
 
+## 2026-12-25 · Codex · Primeira tecla da seleção incremental
+
+- Objetivo e decisão. Tirar a normalização de nomes da thread gráfica. Os leitores de pastas grandes e compactados entregam uma tupla na ordem da listagem, descartada junto com ela. Diretórios pequenos seguem sob demanda. Há um custo adicional de CPU e memória durante a listagem, mesmo sem digitação.
+- Arquivos. `typeahead.py`, `large_directory.py`, `archive_model.py`, `atlas.py`, `test_atlas.py` e `test_archive_ui.py`.
+- Validação. Sete testes de busca e navegação passaram. Com 50 mil arquivos TXT e Qt offscreen, o tratamento da primeira tecla A passou de 145,5 ms em uma amostra para 23,4, 21,6 e 35,2 ms em três aberturas. O tempo exclui a repintura posterior e não garante latência para seleções fragmentadas.
+- Continuidade. Verificar cancelamento e limpeza do arraste virtual.
+
 ## 2026-12-25 · OpenCode · Seleção incremental pelo nome (typeahead)
 
 ### Objetivo

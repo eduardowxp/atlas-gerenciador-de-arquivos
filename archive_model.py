@@ -2,6 +2,7 @@
 import os
 from pathlib import Path
 import threading
+from typeahead import build_index
 
 from PySide6.QtCore import (QDateTime, QFileSystemWatcher, QLocale, QModelIndex, QObject,
                             QRunnable, Qt, QThreadPool, QTimer, Signal)
@@ -116,9 +117,10 @@ class VirtualLoad(QRunnable):
             folders.sort(key=key, reverse=self.reverse)
             files.sort(key=key, reverse=self.reverse)
             ordered = folders + files
+            search_index = build_index((node.name for node in ordered), self.token)
             if self.token.is_set():
                 return
-            self.result.ready.emit(self.token, (catalog, ordered), None)
+            self.result.ready.emit(self.token, (catalog, ordered, search_index), None)
         except archives.Cancelled:
             return
         except archives.ArchiveError as error:
@@ -146,6 +148,7 @@ class VirtualFiles(QStandardItemModel):
         self.current = None
         self.catalog = None
         self.nodes = []
+        self.search_index = ()
         self.token = threading.Event()
         self.running = False
         self.column, self.order = 0, Qt.AscendingOrder
@@ -174,6 +177,7 @@ class VirtualFiles(QStandardItemModel):
         self.current = None
         self.catalog = None
         self.nodes = []
+        self.search_index = ()
         self.running = False
         self.pending_reload = False
 
@@ -194,6 +198,7 @@ class VirtualFiles(QStandardItemModel):
         self.current = location
         self.catalog = None
         self.nodes = []
+        self.search_index = ()
         self.setRowCount(0)
         self._watch(location.source)
         self._start(force)
@@ -235,7 +240,7 @@ class VirtualFiles(QStandardItemModel):
         if error is not None:
             self.failed.emit(error)
             return
-        catalog, nodes = payload
+        catalog, nodes, self.search_index = payload
         self.catalog = catalog
         self.nodes = nodes
         self.setRowCount(len(nodes))

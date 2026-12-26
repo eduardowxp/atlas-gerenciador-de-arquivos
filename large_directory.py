@@ -7,6 +7,7 @@ from PySide6.QtCore import (QItemSelection, QItemSelectionModel, QFileInfo, QFil
     QLocale, QModelIndex, QObject, QRunnable, QThreadPool, QTimer, Qt, Signal)
 from PySide6.QtGui import QStandardItemModel
 from details import size_text
+from typeahead import build_index
 
 
 def large_directory(path):
@@ -25,7 +26,7 @@ def natural(name):
 
 
 class Result(QObject):
-    ready = Signal(object, object, object)
+    ready = Signal(object, object, object, object)
 
 
 class Scan(QRunnable):
@@ -76,10 +77,11 @@ class Scan(QRunnable):
                 chunks.clear()
                 group.clear()
             positions = {name:i for i,name in enumerate(names)}
+            search_index = build_index(names, self.token)
         except OSError:
-            names, positions = None, None
+            names, positions, search_index = None, None, ()
         if not self.token.is_set():
-            self.result.ready.emit(self.token,names,positions)
+            self.result.ready.emit(self.token,names,positions,search_index)
 
 
 # Evite converter enums do Qt para cada papel de cada célula.
@@ -102,7 +104,7 @@ class LargeFiles(QStandardItemModel):
         self.locale = QLocale()
         self.forget = QTimer(self, singleShot=True, interval=0)
         self.forget.timeout.connect(self.visible.clear)
-        self.names, self.positions = [], {}
+        self.names, self.positions, self.search_index = [], {}, ()
         self.path = None
         self.column, self.order = 0, Qt.AscendingOrder
         self.token = threading.Event()
@@ -126,7 +128,7 @@ class LargeFiles(QStandardItemModel):
             self.watcher.removePaths(self.watcher.directories())
         self.setRowCount(0)
         self.path = None
-        self.names, self.positions = [], {}
+        self.names, self.positions, self.search_index = [], {}, ()
         self.pending = self.running = False
 
     def setRootPath(self,path):
@@ -158,7 +160,7 @@ class LargeFiles(QStandardItemModel):
             QThreadPool.globalInstance().start(Scan(self.path,self.pane.owner.show_hidden,
                 self.column,self.order,self.token,self.result))
 
-    def apply(self,token,names,positions):
+    def apply(self,token,names,positions,search_index):
         if token is not self.token or token.is_set():
             return
         self.running = False
@@ -190,7 +192,7 @@ class LargeFiles(QStandardItemModel):
                     viewport.setUpdatesEnabled(False)
                     QTimer.singleShot(1, viewport, lambda: viewport.setUpdatesEnabled(True))
             self.setRowCount(0)
-            self.names, self.positions = names, positions
+            self.names, self.positions, self.search_index = names, positions, search_index
             self.setRowCount(len(names))
             if self.pane.stack.currentIndex() == 1:
                 views[1].doItemsLayout()

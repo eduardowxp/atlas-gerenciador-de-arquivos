@@ -108,7 +108,7 @@ class Tests(unittest.TestCase):
         old = pane.large.token
         pane.go(self.root)
         self.assertTrue(old.is_set())
-        pane.large.apply(old,["atrasado"],{"atrasado":0})
+        pane.large.apply(old,["atrasado"],{"atrasado":0},("atrasado",))
         self.assertEqual(pane.large.rowCount(),0)
         self.assertEqual(pane.path,self.root)
 
@@ -514,7 +514,9 @@ class Tests(unittest.TestCase):
         self.wait(lambda: pane.model is pane.large and pane.model.rowCount() == 1051)
         QTest.qWait(100)
         view.setFocus()
+        self.assertEqual(len(pane.model.search_index), pane.model.rowCount())
         QTest.keyClicks(view, "item-1049")
+        self.assertIs(pane.typeahead.index, pane.model.search_index)
         self.assertTrue(pane.typeahead.active)
         self.assertEqual(pane.selection(), [self.src / "item-1049.txt"])
         self.assertIn("1 de 1051 itens", pane.status.text())
